@@ -1,0 +1,31 @@
+{
+  "manifestVersion": 2,
+  "id": "kaneo",
+  "name": "Kaneo",
+  "version": "0.2.0",
+  "description": "Задачи Kaneo в Orca и отправка контекста в выбранный чат.",
+  "engines": {
+    "orca": ">=1.4.282"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "kaneo",
+        "title": "Kaneo",
+        "icon": "blocks",
+        "entry": "ui/index.html"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "storage:own"
+    }
+  ]
+}

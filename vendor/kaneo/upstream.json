@@ -1,0 +1,23 @@
+{
+  "repository": "https://github.com/usekaneo/kaneo",
+  "tag": "v2.52.0",
+  "commit": "57391ee3129f1ed846aa431f01350ac8ab212918",
+  "files": {
+    "LICENSE": "cac4045c448a27879b14e2bd3619aade7569c651b35ee6bb0e48b3cefca88f1d",
+    "apps/web/src/index.css": "b712dce523f765834db468b689aaf1154a0c97d12f8cf309346e2d129b0fea39",
+    "apps/web/src/lib/cn.ts": "4acbc7165a8d54738ff62b51414e772c08fe78434e524e6d8770180d3ba2925f",
+    "apps/web/src/components/ui/alert.tsx": "f8c1f756c36f7d716357f9287c52bf545d906991b200a314ebcff72502f60df4",
+    "apps/web/src/components/ui/badge.tsx": "d7e721f9d45b5a050e33daa29152d274975e29781b7c4a73f6aee5f3d69ae726",
+    "apps/web/src/components/ui/button.tsx": "afa69667f2e9f25a3e315376d792faebc5ce726f0bcd7b60a36b2f18f2bca134",
+    "apps/web/src/components/ui/checkbox.tsx": "b5eae74026116161606bcf4021f495851420797e055bfc5744a006c8bc333fdd",
+    "apps/web/src/components/ui/collapsible.tsx": "80c9ab986d04bd9dee9e76e1dc5031d67d830b346a5257ca7b69aa597245005c",
+    "apps/web/src/components/ui/input.tsx": "92826af246600a9036fab1fce232cf2c01a7a97dc6a646baef136c77d4ef3850",
+    "apps/web/src/components/ui/label.tsx": "af9870d90ac82b8a88c2ec5c26a60f5cda720507a895a25dacc0cc3dd5024744",
+    "apps/web/src/components/ui/select.tsx": "302bd61e06d266de8e74b378164e70153b6f1e93ccc3ac36c86eff64dd9aeb4d",
+    "apps/web/src/components/ui/spinner.tsx": "d8ad697c4ee348ccaee839f793d32b4200acc9c63af7b9da2626074d2df27889",
+    "apps/web/src/components/ui/tabs.tsx": "8e197eed76c399c6ccecdbe7b6abb2e46284b8045d53b25d9fc84435c45443d2",
+    "apps/web/src/components/ui/textarea.tsx": "27cc8429f399fa092899da52cc4ddb3040b75a0c92ad25011ffdb1fb6ca8d2a3",
+    "apps/web/public/favicon.svg": "2bd741729a056f9c4af5055de32b3dfa9bf5d1e958d197ffedcf961df32a6c10",
+    "apps/web/src/components/task-chips/priority-marks.tsx": "f8be739a0028736cca1d2d0cfd8ec7a727918f14b3b38f5f9da763b4dc400b1a"
+  }
+}

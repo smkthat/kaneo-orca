@@ -1,0 +1,41 @@
+html {
+  color-scheme: dark;
+}
+html[data-kaneo-theme="light"] {
+  color-scheme: light;
+}
+body {
+  font-family: var(--font-sans);
+  background: var(--background);
+  color: var(--foreground);
+}
+.task-desk {
+  display: grid;
+  grid-template-columns: minmax(13rem, 0.8fr) minmax(0, 1.2fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.panel-back {
+  display: none;
+}
+.task-markdown a:not([role="link"]) {
+  color: inherit;
+  text-decoration: none;
+}
+.task-markdown a[role="link"] {
+  cursor: pointer;
+}
+@media (max-width: 620px) {
+  .task-desk {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .task-desk > aside {
+    border-right: 0;
+  }
+  .task-desk[data-detail-open="true"] > aside,
+  .task-desk[data-detail-open="false"] > section {
+    display: none;
+  }
+  .panel-back {
+    display: inline-flex;
+  }
+}
