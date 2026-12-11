@@ -24,14 +24,14 @@ body {
 .task-markdown a[role="link"] {
   cursor: pointer;
 }
-@media (max-width: 620px) {
+@media (max-width: 740px) {
   .task-desk {
     grid-template-columns: minmax(0, 1fr);
   }
-  .task-desk > aside {
+  .task-desk > .task-pane {
     border-right: 0;
   }
-  .task-desk[data-detail-open="true"] > aside,
+  .task-desk[data-detail-open="true"] > .task-pane,
   .task-desk[data-detail-open="false"] > section {
     display: none;
   }

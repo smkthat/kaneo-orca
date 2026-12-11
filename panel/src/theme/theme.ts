@@ -1,11 +1,6 @@
 import { useEffect, useState } from "react";
 
 export type Theme = "light" | "dark" | "system";
-export const themeChoices: { id: Theme; label: string }[] = [
-  { id: "light", label: "Светлая" },
-  { id: "dark", label: "Тёмная" },
-  { id: "system", label: "Системная" },
-];
 
 export function useTheme(scope: string) {
   const key = "kaneo.theme." + scope;

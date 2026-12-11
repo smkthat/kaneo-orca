@@ -1,5 +1,6 @@
 import { assert, test } from 'orca/testing'
-import { checkConnection, getTask, listProjects, listTasks, normalizeApiUrl, normalizeWebUrl, taskWebUrl } from './api'
+import { kaneoAvatarUrl, readAvatar } from './avatar.ts'
+import { checkConnection, getTask, listProjects, listBoard, normalizeApiUrl, normalizeWebUrl, taskWebUrl } from './api'
 
 const config = {
   apiUrl: 'https://api.example.test/kaneo/api/',
@@ -59,13 +60,18 @@ test('читает целую доску, реальные названия ко
   await withResponses({ '/kaneo/api/task/tasks/p?page=1&relatedPage=1': {
     data: {
       id: 'p',
-      columns: [{ slug: 'qa', name: 'Проверка', tasks: [{ ...fixture, assigneeId: 'u', assigneeName: 'Ирина', labels: [{ name: 'QA' }] }] }],
+      columns: [
+        { slug: 'done', name: 'Готово', icon: 'CheckCircle2', isFinal: true, position: 2, tasks: [] },
+        { slug: 'qa', name: 'Проверка', icon: 'Search', position: 1, tasks: [{ ...fixture, assigneeId: 'u', assigneeName: 'Ирина', labels: [{ name: 'QA' }] }] },
+      ],
       plannedTasks: [{ ...fixture, id: 'next', status: 'planned', userId: 'u' }],
       archivedTasks: [{ ...fixture, id: 'old', status: 'archived' }],
     }, pagination: { page: 1, totalPages: 1 },
   } }, async calls => {
-    const tasks = await listTasks(config, 'p')
+    const {tasks, columns} = await listBoard(config, 'p')
     assert.equal(calls.length, 1)
+    assert.deepEqual(columns.map(column => [column.id, column.icon, column.isFinal]), [['qa', 'Search', false], ['done', 'CheckCircle2', true]])
+    assert.deepEqual(tasks.map(t => t.bucket), ['tasks', 'backlog', 'backlog'])
     assert.deepEqual(tasks.map(t => [t.id, t.status, t.statusName, t.assigneeId, t.labels]), [
       ['t', 'qa', 'Проверка', 'u', ['QA']], ['next', 'planned', 'Запланировано', 'u', []], ['old', 'archived', 'Архив', null, []],
     ])
@@ -110,22 +116,51 @@ test('различает URL для API и интерфейса и ограни�
   }
 })
 
-test('загружает все страницы доски и связанных задач без дубликатов', async () => {
-  const page = (n: number, related: number, ids: string[], planned: string[]) => ({
-    data: {id:'p', columns:[{name:'Проверка',tasks:ids.map(id=>({...fixture,id}))}],
-      plannedTasks:planned.map(id=>({...fixture,id,status:'planned'})),archivedTasks:[]},
-    pagination:{page:n,totalPages:2,relatedPage:related,relatedTotalPages:3}
+test('собирает связанные метки каждой страницы задач по ID и сохраняет цвета', async () => {
+  const page = (n: number, related: number, total: number, tasks: unknown[]) => ({
+    data: { id: 'p', columns: [{ id: 'qa', name: 'Проверка', tasks }],
+      plannedTasks: [], archivedTasks: [] },
+    pagination: { page: n, totalPages: 2, relatedPage: related, relatedTotalPages: total },
+  })
+  const label = { id: 'l1', name: 'QA', color: '#124578' }
+  const second = { id: 'l2', name: 'UI', color: '#598986' }
+  await withResponses({
+    '/kaneo/api/task/tasks/p?page=1&relatedPage=1': page(1, 1, 2, [{ ...fixture, labels: [label] }]),
+    '/kaneo/api/task/tasks/p?page=1&relatedPage=2': page(1, 2, 2, [{ ...fixture, labels: [label, second] }]),
+    '/kaneo/api/task/tasks/p?page=2&relatedPage=1': page(2, 1, 1, [{ ...fixture, id: 'b' }]),
+  }, async calls => {
+    const { tasks } = await listBoard(config, 'p')
+    assert.deepEqual(tasks.map(task => task.id), ['t', 'b'])
+    assert.deepEqual(tasks[0].labelDetails, [label, second])
+    assert.deepEqual(tasks[0].labels, ['QA', 'UI'])
+    assert.equal(calls.length, 3)
   })
   await withResponses({
-    '/kaneo/api/task/tasks/p?page=1&relatedPage=1':page(1,1,['a'],['x']),
-    '/kaneo/api/task/tasks/p?page=2&relatedPage=2':page(2,2,['b'],['y']),
-    '/kaneo/api/task/tasks/p?page=2&relatedPage=3':page(2,3,['b'],['z']),
-  },async calls=>{
-    assert.deepEqual((await listTasks(config,'p')).map(t=>t.id),['a','x','b','y','z'])
-    assert.equal(calls.length,3)
-  })
-  await withResponses({
-    '/kaneo/api/task/tasks/p?page=1&relatedPage=1':page(1,1,['a'],[]),
-    '/kaneo/api/task/tasks/p?page=2&relatedPage=2':page(1,1,['a'],[]),
-  },async ()=>{await assert.rejects(listTasks(config,'p'),/неожиданного формата/)})
+    '/kaneo/api/task/tasks/p?page=1&relatedPage=1': page(1, 1, 1, [fixture]),
+    '/kaneo/api/task/tasks/p?page=2&relatedPage=1': page(1, 1, 1, [fixture]),
+  }, async () => { await assert.rejects(listBoard(config, 'p'), /неожиданного формата/) })
+})
+
+test('читает локальный аватар Kaneo по публичному адресу без учётных данных', async () => {
+  const relative = '/api/user/avatar/fixture-photo'
+  const absolute = 'https://api.example.test/kaneo/api/user/avatar/fixture-photo'
+  assert.equal(kaneoAvatarUrl(config, relative), absolute)
+  assert.equal(kaneoAvatarUrl(config, 'https://images.example.test/api/user/avatar/photo'), '')
+  assert.equal(kaneoAvatarUrl(config, absolute + '?query=value'), '')
+
+  const original = globalThis.fetch
+  try {
+    globalThis.fetch = async (input, init) => {
+      assert.equal(String(input), absolute)
+      assert.equal(init?.credentials, 'omit')
+      assert.equal(init?.redirect, 'error')
+      assert.equal(new Headers(init?.headers).get('x-api-key'), null)
+      return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+        headers: { 'Content-Type': 'image/png' },
+      })
+    }
+    const signal = new AbortController().signal
+    assert.equal(await readAvatar(config, relative, signal), 'data:image/png;base64,iVBORw==')
+    assert.equal(await readAvatar(config, 'https://images.example.test/photo.png', signal), '')
+  } finally { globalThis.fetch = original }
 })

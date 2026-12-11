@@ -2,10 +2,11 @@ import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
-  checkConnection, getTask, listProjects, listTasks,
+  checkConnection, getTask, listBoard, listProjects, listTaskRelations,
   normalizeApiUrl, normalizeWebUrl, taskWebUrl
 } from './api.ts'
 import type { Config, Project, Task } from './api.ts'
+import { kaneoAvatarUrl, readAvatar } from './avatar.ts'
 import { renderMarkdown } from './task-markdown.ts'
 import { createOrcaWorktree, listWorktreeEnvironments, listWorktreeOptions, listOrcaProjects, listChatGroups, listChats, sendChat, supportsChatSend } from './chat.ts'
 import type { PanelState, ProjectLink, TaskCard, TaskRow } from './protocol.ts'
@@ -42,13 +43,16 @@ function row(task: Task, project: Project, userId: string): TaskRow {
     id: task.id, key: task.number == null ? task.id : project.slug + '-' + task.number,
     title: task.title, status: task.status, statusName: task.statusName || task.status,
     priority: task.priority, assignee: task.assigneeName || '', mine: task.assigneeId === userId,
-    labels: task.labels
+    labels: task.labels, isSubtask: task.isSubtask, bucket: task.bucket, assigned: Boolean(task.assigneeId),
+    labelDetails: task.labelDetails, dueDate: task.dueDate,
+    ...(task.subtaskCounts ? { subtaskCounts: task.subtaskCounts } : {})
   }
 }
 
 export default function activate(orca: OrcaWorkerApi) {
   let catalog: { connection: string; projects: Project[] } | null = null
   const columns = new Map<string, string>()
+  let boardAvatars: { scope: string; images: Map<string, string> } | undefined
   let sequence = Promise.resolve()
   function change<T>(fn: () => Promise<T>): Promise<T> {
     const next = sequence.then(fn)
@@ -81,8 +85,12 @@ export default function activate(orca: OrcaWorkerApi) {
   async function card(config: Connection, projectId: string, taskId: string): Promise<TaskCard> {
     const project = await findProject(config, projectId)
     const task = await getTask(config, project.id, requiredText(taskId, 'Задача'))
+    const imageScope = JSON.stringify([scope(config), projectId])
+    const imageKey = JSON.stringify([task.id, task.assigneeId])
+    const assigneeImage = kaneoAvatarUrl(config, task.assigneeImage) ||
+      (boardAvatars?.scope === imageScope ? boardAvatars.images.get(imageKey) : undefined)
     return {
-      ...row(task, project, config.userId),
+      ...row(task, project, config.userId), ...(assigneeImage ? { assigneeImage } : {}),
       statusName: columns.get(JSON.stringify([scope(config),project.id,task.status])) ?? task.statusName ?? task.status,
       description: task.description ?? '', url: taskWebUrl(config.webUrl, project.workspaceId, project.id, task.id)
     }
@@ -215,6 +223,7 @@ export default function activate(orca: OrcaWorkerApi) {
     await orca.secrets.set(secretName, JSON.stringify(next))
     catalog = null
     columns.clear()
+    boardAvatars = undefined
     orca.panels.post('connection.changed', {})
     return publicState(next)
   }))
@@ -222,6 +231,7 @@ export default function activate(orca: OrcaWorkerApi) {
     await orca.secrets.delete(secretName)
     catalog = null
     columns.clear()
+    boardAvatars = undefined
     orca.panels.post('connection.changed', {})
     return publicState(null)
   }))
@@ -236,11 +246,26 @@ export default function activate(orca: OrcaWorkerApi) {
   orca.panels.handle('tasks', async input => {
     const config = await requireConnection()
     const project = await findProject(config, requiredText(input?.projectId,'Проект'))
-    const tasks = await listTasks(config, project.id)
-    return {tasks: tasks.map(task => {
-      columns.set(JSON.stringify([scope(config),project.id,task.status]), task.statusName)
-      return row(task, project, config.userId)
-    })}
+    const { tasks, columns: projectColumns, includeSubtasks } = await listBoard(config, project.id)
+    for (const column of projectColumns) columns.set(JSON.stringify([scope(config), project.id, column.id]), column.name)
+    const images = new Map<string, string>()
+    const rows = tasks.map(task => {
+      if (task.bucket === 'backlog') columns.set(JSON.stringify([scope(config), project.id, task.status]), task.statusName)
+      const assigneeImage = kaneoAvatarUrl(config, task.assigneeImage)
+      if (assigneeImage) images.set(JSON.stringify([task.id, task.assigneeId]), assigneeImage)
+      return { ...row(task, project, config.userId), ...(assigneeImage ? { assigneeImage } : {}) }
+    })
+    boardAvatars = { scope: JSON.stringify([scope(config), project.id]), images }
+    return { tasks: rows, columns: projectColumns, includeSubtasks }
+  })
+  orca.panels.handle('taskRelations', async input => {
+    const config = await requireConnection()
+    const project = await findProject(config, requiredText(input?.projectId, 'Проект'))
+    return { relations: await listTaskRelations(config, project.id) }
+  })
+  orca.panels.handle('avatar', async (input, { signal }) => {
+    const config = await requireConnection()
+    return { src: await readAvatar(config, requiredText(input?.url, 'Аватар'), signal) }
   })
   orca.panels.handle('detail', async input => ({
     task: await card(await requireConnection(), requiredText(input?.projectId,'Проект'), input?.taskId)

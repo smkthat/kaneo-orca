@@ -18,6 +18,22 @@
     "apps/web/src/components/ui/tabs.tsx": "8e197eed76c399c6ccecdbe7b6abb2e46284b8045d53b25d9fc84435c45443d2",
     "apps/web/src/components/ui/textarea.tsx": "27cc8429f399fa092899da52cc4ddb3040b75a0c92ad25011ffdb1fb6ca8d2a3",
     "apps/web/public/favicon.svg": "2bd741729a056f9c4af5055de32b3dfa9bf5d1e958d197ffedcf961df32a6c10",
-    "apps/web/src/components/task-chips/priority-marks.tsx": "f8be739a0028736cca1d2d0cfd8ec7a727918f14b3b38f5f9da763b4dc400b1a"
+    "apps/web/src/components/task-chips/priority-marks.tsx": "f8be739a0028736cca1d2d0cfd8ec7a727918f14b3b38f5f9da763b4dc400b1a",
+    "apps/web/src/components/ui/avatar.tsx": "aca31a30c6da09a3b3e7b3d59d91c0aa24cbea3befcc0eee05283ccfc047c573",
+    "apps/web/src/components/ui/switch.tsx": "614951a02af071233d279c513b825a8a83bc347dfff5b27dff9097084500a479",
+    "apps/web/src/components/common/unassigned-avatar.tsx": "258e511878b63df2b6e0e318dcc288210aa9d6b12d74ab4b8e15baa575c17322",
+    "apps/web/src/components/task/properties/assignee-avatar.tsx": "718788d0827dabfda93529df92a07d320d4fbe1669cbbbc589f54ecdc4057625",
+    "apps/web/src/components/task-chips/classic-priority-icon.tsx": "5ee808a8799b456c1b76a20d689a894697fe134bc429d1bb17660cfb7a83922a",
+    "apps/web/src/components/task-chips/subtask-progress-glyph.tsx": "731d2fa76f8606ca5a664c90f05ed42ee73870b595478f9ccfb212ffeb594dc2",
+    "apps/web/src/components/custom-fields/property-chip-class.ts": "65fadf0cc36fd0e419f6495703cd5ec18587be505b589073868a05c014209837",
+    "apps/web/src/constants/column-icons.ts": "0af21b9592716b1de0575422bbc5257c1e686d07c8e7cd1ed86e45f07e374e35",
+    "apps/web/src/constants/project-icons.ts": "44f8f853671779c40aa0757bb9837d77cbaa7a97d3108b1a1f6761bdcbe11921",
+    "apps/web/src/constants/label-colors.ts": "0e51c0187f844218c20d946dc3b3d0ca8701834b1a70d89c5de2d32a6b2e40a0",
+    "apps/web/src/lib/column.tsx": "22fc1cf9e85c4977fe4336473759afa236dc49a7e40223418bdbd66755b0ef7a",
+    "apps/web/src/lib/get-initials.ts": "45a74f3198ae7954759e421a4c4de54af9d6d06217ac5897087924ed5eb7e4a8",
+    "apps/web/src/lib/label-color.ts": "aeea1fdb5094bcf2817ce4121d1aa848feeb3ed916561bd11e020784ba8f7f1d",
+    "apps/web/src/lib/subtask-tree.ts": "5d0c16cb4b00141a0556e18eddf70cfb21159a531bab0932122c02b8c9e4ca7a",
+    "apps/web/src/lib/resolve-avatar-src.ts": "aaa7b98501d14c8aa036df2b06d2efab76c4aa96c11316fd04fd2d8b58427587",
+    "apps/web/src/fetchers/get-api-url.ts": "ec8c96d22ffbcefd1106dbf919e7fc3e7a2aa4cbf028f808e7e6d54f344fe0a3"
   }
 }

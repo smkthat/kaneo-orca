@@ -7,19 +7,16 @@ import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
 import type { PanelState, ProjectLink, ProjectRef } from "../../../../plugin/src/protocol";
 import { Field, IconButton, Picker, projectGroups, Status, type Choice } from "../../app/controls";
 import { describeError, request } from "../../integration/orca/bridge";
-import { themeChoices, type useTheme } from "../../theme/theme";
 import { defaultPattern, idToken, resolveLink } from "./project-links";
 
 export function Settings({
   connection,
   onBack,
   onConnection,
-  appearance,
 }: {
   connection: PanelState;
   onBack: () => void;
   onConnection: (action: () => Promise<PanelState>) => Promise<void>;
-  appearance: ReturnType<typeof useTheme>;
 }) {
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("");
@@ -65,7 +62,6 @@ export function Settings({
         <TabsList aria-label="Раздел настроек" className="flex-wrap">
           <TabsTab value="connection">Подключение</TabsTab>
           {connection.connected && <TabsTab value="links">Привязки проектов</TabsTab>}
-          <TabsTab value="appearance">Оформление</TabsTab>
         </TabsList>
         <TabsPanel value="connection" className="mt-4 grid gap-3">
           {connection.connected ? (
@@ -140,15 +136,6 @@ export function Settings({
             <ProjectLinks />
           </TabsPanel>
         )}
-        <TabsPanel value="appearance" className="mt-4 grid gap-2">
-          <Picker
-            label="Тема Kaneo"
-            options={themeChoices}
-            value={appearance.theme}
-            onChange={appearance.change}
-          />
-          {appearance.error && <Status>{appearance.error}</Status>}
-        </TabsPanel>
       </Tabs>
     </section>
   );

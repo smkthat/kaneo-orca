@@ -1,15 +1,22 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Settings2 } from "lucide-react";
 import kaneoIcon from "../../../vendor/kaneo/apps/web/public/favicon.svg";
-import type { PanelState, ProjectRef, TaskRow } from "../../../plugin/src/protocol";
+import type {
+  PanelState,
+  ProjectRef,
+  TaskColumn,
+  TaskRelation,
+  TaskRow,
+} from "../../../plugin/src/protocol";
 import { Settings } from "../features/settings/settings";
 import { TaskDetail } from "../features/tasks/task-detail";
 import { TaskList } from "../features/tasks/task-list";
+import { TaskToolbar, type TaskScope } from "../features/tasks/task-toolbar";
 import { describeError, request } from "../integration/orca/bridge";
 import { useTheme } from "../theme/theme";
-import { IconButton, Status } from "./controls";
+import { Status } from "./controls";
+import { PanelFooter } from "./panel-footer";
 
-const narrow = matchMedia("(max-width: 620px)");
+const narrow = matchMedia("(max-width: 740px)");
 function subscribeWidth(notify: () => void) {
   narrow.addEventListener("change", notify);
   return () => narrow.removeEventListener("change", notify);
@@ -66,15 +73,12 @@ export function App() {
 
   return (
     <main className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
-      <header className="flex min-h-11 shrink-0 items-center gap-2 border-b px-3 py-1.5">
-        <img src={kaneoIcon} alt="" className="size-5 rounded-sm" />
-        <span className="text-sm font-semibold">Kaneo</span>
-        {connection?.connected && !settings && (
-          <IconButton label="Настройки" className="ml-auto" onClick={() => setSettings(true)}>
-            <Settings2 />
-          </IconButton>
-        )}
-      </header>
+      {!connection && (
+        <header className="flex items-center gap-2 border-b px-3 py-2">
+          <img src={kaneoIcon} alt="" className="size-5 rounded-sm" />
+          <span className="text-sm font-semibold">Kaneo</span>
+        </header>
+      )}
       {!connection ? (
         <div className="p-3">
           <Status retry={error ? load : undefined}>{error || "Проверяем подключение…"}</Status>
@@ -87,39 +91,49 @@ export function App() {
               connection={connection}
               onBack={() => setSettings(false)}
               onConnection={change}
-              appearance={appearance}
             />
           )}
           {connection.connected && (
             <div className={settings ? "hidden" : "flex min-h-0 flex-1"}>
-              <TaskDesk key={revision} initialProject={connection.projectId} />
+              <TaskDesk
+                key={revision}
+                initialProject={connection.projectId}
+                appearance={appearance}
+                account={connection.account}
+                onSettings={() => setSettings(true)}
+              />
             </div>
           )}
         </>
       )}
-      {connection && (
-        <footer className="flex min-h-7 shrink-0 items-center gap-2 border-t px-3 text-xs text-muted-foreground">
-          <span
-            aria-hidden
-            className={
-              connection.connected
-                ? "size-1.5 rounded-full bg-success-foreground"
-                : "size-1.5 rounded-full bg-muted-foreground"
-            }
-          />
-          <span className="truncate">
-            {connection.connected ? connection.account || "Подключено" : "Kaneo не подключён"}
-          </span>
-        </footer>
-      )}
+      {settings && <PanelFooter appearance={appearance} account={connection?.account} />}
     </main>
   );
 }
 
-function TaskDesk({ initialProject }: { initialProject: string }) {
+const backlog: TaskColumn[] = [
+  { id: "planned", name: "Запланировано", icon: "Clock", isFinal: false, position: 0 },
+  { id: "archived", name: "Архив", icon: "Archive", isFinal: true, position: 1 },
+];
+
+function TaskDesk({
+  initialProject,
+  appearance,
+  account,
+  onSettings,
+}: {
+  initialProject: string;
+  appearance: ReturnType<typeof useTheme>;
+  account: string;
+  onSettings: () => void;
+}) {
   const [projects, setProjects] = useState<ProjectRef[]>([]);
   const [projectId, setProjectId] = useState(initialProject);
   const [rows, setRows] = useState<TaskRow[]>([]);
+  const [columns, setColumns] = useState<TaskColumn[]>([]);
+  const [includeSubtasks, setIncludeSubtasks] = useState(true);
+  const [relations, setRelations] = useState<TaskRelation[]>([]);
+  const [scope, setScope] = useState<TaskScope>("tasks");
   const [query, setQuery] = useState("");
   const [mine, setMine] = useState(false);
   const [selected, setSelected] = useState("");
@@ -136,6 +150,8 @@ function TaskDesk({ initialProject }: { initialProject: string }) {
     setNotice(message);
     setFailed(undefined);
     setRows([]);
+    setColumns([]);
+    setRelations([]);
     setSelected("");
     setMobileDetail(false);
     return ++version.current;
@@ -149,10 +165,17 @@ function TaskDesk({ initialProject }: { initialProject: string }) {
         if (current !== version.current) return;
         setProjectId(saved.projectId);
       }
-      const { tasks } = await request("tasks", { projectId: id });
+      void request("taskRelations", { projectId: id })
+        .then(({ relations }) => {
+          if (current === version.current) setRelations(relations);
+        })
+        .catch(() => undefined);
+      const { tasks, columns, includeSubtasks } = await request("tasks", { projectId: id });
       if (current !== version.current) return;
+      setIncludeSubtasks(includeSubtasks !== false);
       setRows(tasks);
-      setNotice(tasks.length ? "" : "В проекте пока нет задач.");
+      setColumns(columns);
+      setNotice("");
     } catch (error) {
       if (current !== version.current) return;
       setFailed({ projectId: id });
@@ -191,51 +214,75 @@ function TaskDesk({ initialProject }: { initialProject: string }) {
   }, []);
 
   const search = query.trim().toLocaleLowerCase();
-  const visible = rows.filter(
-    (task) =>
-      (!mine || task.mine) && (task.key + " " + task.title).toLocaleLowerCase().includes(search),
+  const filtered = Boolean(search || mine);
+  const matching = filtered
+    ? rows.filter(
+        (task) =>
+          (!mine || task.mine) &&
+          (task.key + " " + task.title).toLocaleLowerCase().includes(search),
+      )
+    : rows;
+  const visible = matching.filter(
+    (task) => task.bucket === scope && (includeSubtasks || !relations.length || !task.isSubtask),
   );
-  const taskId = visible.some((task) => task.id === selected)
-    ? selected
-    : !mobile
-      ? (visible[0]?.id ?? "")
-      : "";
+  const task = matching.find((task) => task.id === selected) ?? (!mobile ? visible[0] : undefined);
+  const taskId = task?.id ?? "";
   const detailOpen = mobileDetail && !!taskId;
   const message =
-    notice || (!visible.length && rows.length ? "По этому фильтру задач не найдено." : "");
+    notice || (filtered && !visible.length ? "По этому фильтру задач не найдено." : "");
   const retry =
     failed === "projects" ? refresh : failed ? () => loadTasks(failed.projectId) : undefined;
+  const groups = scope === "backlog" ? (busy || failed ? [] : backlog) : columns;
 
   return (
     <div ref={desk} className="task-desk min-h-0 w-full" data-detail-open={detailOpen}>
-      <TaskList
-        projects={projects}
-        projectId={projectId}
-        busy={busy}
-        message={message}
-        retry={retry}
-        onProject={(id) => {
-          setQuery("");
-          setMine(false);
-          void loadTasks(id);
-        }}
-        onRefresh={refresh}
-        query={query}
-        onQuery={setQuery}
-        mine={mine}
-        onMine={() => setMine(!mine)}
-        rows={visible}
-        selected={taskId}
-        onSelect={(id) => {
-          setSelected(id);
-          setMobileDetail(true);
-        }}
-      />
+      <div className="task-pane flex min-h-0 min-w-0 flex-col border-r">
+        <TaskToolbar
+          projects={projects}
+          projectId={projectId}
+          busy={busy}
+          scope={scope}
+          query={query}
+          onQuery={setQuery}
+          mine={mine}
+          onMine={() => setMine(!mine)}
+          count={visible.length}
+          onProject={(id) => {
+            setQuery("");
+            setMine(false);
+            void loadTasks(id);
+          }}
+          onRefresh={refresh}
+          onSettings={onSettings}
+          onScope={(next) => {
+            setScope(next);
+            setSelected("");
+            setMobileDetail(false);
+          }}
+        />
+        <TaskList
+          key={projectId}
+          groups={groups}
+          relations={relations}
+          allRows={matching}
+          rows={visible}
+          message={message}
+          retry={retry}
+          filtered={filtered}
+          selected={taskId}
+          onSelect={(id) => {
+            setSelected(id);
+            setMobileDetail(true);
+          }}
+        />
+        <PanelFooter appearance={appearance} account={account} />
+      </div>
       <TaskDetail
         key={taskId}
         taskId={taskId}
         projectId={projectId}
         projects={projects}
+        column={task && [...columns, ...backlog].find((column) => column.id === task.status)}
         mobileOpen={mobile && detailOpen}
         onBack={() => {
           setMobileDetail(false);

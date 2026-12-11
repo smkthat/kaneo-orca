@@ -1,164 +1,144 @@
-import { PriorityMarks } from "@/components/task-chips/priority-marks";
-import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
-import { Button } from "@/components/ui/button";
-import { CheckCircle2, Circle, CircleDot, ListFilter, RefreshCw } from "lucide-react";
-import type { ProjectRef, TaskRow } from "../../../../plugin/src/protocol";
-import { IconButton, Picker, projectGroups, Status } from "../../app/controls";
-
-const priorityNames = new Map([
-  ["urgent", "Срочно"],
-  ["high", "Высокий"],
-  ["medium", "Средний"],
-  ["low", "Низкий"],
-  ["no-priority", "Без приоритета"],
-]);
-
-export function StatusIcon({ status }: { status: string }) {
-  const value = status.toLowerCase();
-  if (["done", "completed", "closed"].includes(value))
-    return <CheckCircle2 aria-hidden className="size-4 text-success-foreground" />;
-  if (["in-progress", "in_progress", "in progress", "doing"].includes(value))
-    return <CircleDot aria-hidden className="size-4 text-warning-foreground" />;
-  return <Circle aria-hidden className="size-4 text-muted-foreground" />;
-}
-
-export function PriorityBadge({ priority }: { priority: string }) {
-  return (
-    <Badge variant={priority === "urgent" ? "error" : "outline"}>
-      <PriorityMarks priority={priority} />
-      {(priorityNames.get(priority) ?? priority) || "Без приоритета"}
-    </Badge>
-  );
-}
+import { buildSubtaskChildren, flattenSubtaskRows } from "@/lib/subtask-tree";
+import { ChevronRight } from "lucide-react";
+import { useId, useMemo, useState } from "react";
+import type { TaskColumn, TaskRelation, TaskRow } from "../../../../plugin/src/protocol";
+import { Status } from "../../app/controls";
+import { columnIcon } from "./task-properties";
+import { ListTaskRow } from "./task-row";
+import "./task-list.css";
 
 export function TaskList({
-  projects,
-  projectId,
-  onProject,
-  onRefresh,
-  busy,
-  query,
-  onQuery,
-  mine,
-  onMine,
   rows,
+  allRows,
+  groups,
+  relations,
   selected,
   onSelect,
   message,
   retry,
+  filtered,
 }: {
-  projects: ProjectRef[];
-  projectId: string;
-  onProject: (id: string) => void;
-  onRefresh: () => void;
-  busy: boolean;
-  query: string;
-  onQuery: (value: string) => void;
-  mine: boolean;
-  onMine: () => void;
   rows: TaskRow[];
+  allRows: TaskRow[];
+  groups: TaskColumn[];
+  relations: TaskRelation[];
   selected: string;
   onSelect: (id: string) => void;
   message: string;
   retry?: () => void;
+  filtered: boolean;
 }) {
-  const groups = new Map<string, TaskRow[]>();
-  for (const task of rows) {
-    const status = task.status || task.statusName;
-    const group = groups.get(status) ?? [];
-    group.push(task);
-    groups.set(status, group);
+  const listId = useId();
+  const [collapsedColumns, setCollapsedColumns] = useState<Set<string>>(new Set());
+  const [expandedTasks, setExpandedTasks] = useState<Set<string>>(new Set());
+  const children = useMemo(() => buildSubtaskChildren(relations), [relations]);
+  const completedColumns = useMemo(
+    () => new Set(groups.filter(({ isFinal }) => isFinal).map(({ id }) => id)),
+    [groups],
+  );
+  const tasksById = useMemo(() => new Map(allRows.map((task) => [task.id, task])), [allRows]);
+  const rowsByColumn = useMemo(() => {
+    const result = new Map<string, TaskRow[]>();
+    for (const task of rows) {
+      const existing = result.get(task.status);
+      if (existing) existing.push(task);
+      else result.set(task.status, [task]);
+    }
+    return result;
+  }, [rows]);
+
+  function toggleGroup(id: string) {
+    setCollapsedColumns((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleTask(id: string) {
+    setExpandedTasks((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   }
 
   return (
-    <aside aria-label="Список задач" className="min-w-0 overflow-y-auto border-r">
-      <div className="sticky top-0 z-10 grid gap-2 border-b bg-background p-2.5">
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1.5">
-          <Picker
-            compact
-            label="Проект"
-            groups={projectGroups(projects)}
-            value={projectId}
-            onChange={onProject}
-            disabled={busy}
-            placeholder="Выберите проект"
-          />
-          <IconButton label="Обновить список" disabled={busy} onClick={onRefresh}>
-            <RefreshCw />
-          </IconButton>
-        </div>
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1.5">
-          <Input
-            type="search"
-            aria-label="Поиск задач"
-            placeholder="Название или номер"
-            size="sm"
-            value={query}
-            onChange={(event) => onQuery(event.target.value)}
-          />
-          <Button
-            size="sm"
-            variant={mine ? "secondary" : "ghost"}
-            aria-pressed={mine}
-            onClick={onMine}
-          >
-            <ListFilter />
-            Мои
-          </Button>
-        </div>
-      </div>
+    <aside
+      aria-label="Список задач"
+      className="kaneo-task-list min-h-0 min-w-0 flex-1 overflow-y-auto bg-muted/20"
+    >
       {message && (
         <div className="p-3">
           <Status retry={retry}>{message}</Status>
         </div>
       )}
-      {[...groups].map(([status, items]) => (
-        <section key={status} className="pb-2">
-          <h2 className="flex items-center gap-2 bg-muted/50 px-3 py-2 text-sm font-medium">
-            <StatusIcon status={status} />
-            <span className="min-w-0 truncate">
-              {items[0].statusName || status || "Без статуса"}
-            </span>
-            <span className="text-xs text-muted-foreground">{items.length}</span>
-          </h2>
-          <ul className="divide-y border-b">
-            {items.map((task) => (
-              <li key={task.id}>
-                <button
-                  type="button"
-                  aria-current={task.id === selected}
-                  onClick={() => onSelect(task.id)}
-                  className="grid w-full cursor-pointer gap-1.5 border-l-2 border-transparent px-3 py-2.5 text-left hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-[current=true]:border-primary aria-[current=true]:bg-accent"
-                >
-                  <span className="flex min-w-0 items-center justify-between gap-2">
-                    <span className="truncate font-mono text-xs text-muted-foreground">
-                      {task.key}
-                    </span>
-                    {task.assignee && (
-                      <span
-                        className="max-w-1/2 truncate text-xs text-muted-foreground"
-                        title={task.assignee}
-                      >
-                        {task.assignee}
-                      </span>
-                    )}
-                  </span>
-                  <span className="break-words text-sm font-medium">{task.title}</span>
-                  <span className="flex flex-wrap gap-1">
-                    <PriorityBadge priority={task.priority} />
-                    {task.labels.map((label) => (
-                      <Badge key={label} variant="secondary">
-                        {label}
-                      </Badge>
+      {groups.map((column, index) => {
+        const tasks = rowsByColumn.get(column.id) ?? [];
+        if (filtered && !tasks.length) return null;
+
+        const expanded = !collapsedColumns.has(column.id);
+        const id = `${listId}-${index}`;
+        const taskRows = expanded
+          ? flattenSubtaskRows({
+              tasks,
+              children,
+              tasksById,
+              isExpanded: (rowId) => expandedTasks.has(rowId),
+            })
+          : [];
+        const reserveToggleSpace = taskRows.some((row) => row.childCount > 0);
+
+        return (
+          <section aria-labelledby={`${id}-heading`} key={column.id}>
+            <h2 id={`${id}-heading`}>
+              <button
+                type="button"
+                aria-expanded={expanded}
+                aria-controls={id}
+                onClick={() => toggleGroup(column.id)}
+                className="flex h-9 w-full cursor-pointer items-center gap-2 border-b border-border/50 bg-muted/60 px-4 text-left text-sm font-medium hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+              >
+                <ChevronRight
+                  aria-hidden="true"
+                  className={`size-3 shrink-0 text-muted-foreground motion-safe:transition-transform ${expanded ? "rotate-90" : ""}`}
+                />
+                <span aria-hidden="true" className="shrink-0">
+                  {columnIcon(column)}
+                </span>
+                <span className="truncate">{column.name}</span>
+                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                  {tasks.length}
+                </span>
+              </button>
+            </h2>
+            <div id={id} hidden={!expanded} className="bg-card">
+              {expanded &&
+                (taskRows.length ? (
+                  <ul>
+                    {taskRows.map((row) => (
+                      <ListTaskRow
+                        key={row.rowId}
+                        row={row}
+                        selected={row.task.id === selected}
+                        isCompleted={completedColumns.has(row.task.status)}
+                        onSelect={onSelect}
+                        onToggle={toggleTask}
+                        reserveToggleSpace={reserveToggleSpace}
+                      />
                     ))}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
+                  </ul>
+                ) : (
+                  <p className="border-b border-border/50 px-4 py-6 text-center text-xs text-muted-foreground">
+                    Нет задач
+                  </p>
+                ))}
+            </div>
+          </section>
+        );
+      })}
     </aside>
   );
 }

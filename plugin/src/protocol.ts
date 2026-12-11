@@ -9,6 +9,10 @@ export type PanelState = {
   themeScope?: string
 }
 
+export type TaskColumn = { id: string; name: string; icon: string | null; isFinal: boolean; position: number }
+export type TaskRelation = { sourceTaskId: string; targetTaskId: string; relationType: string }
+export type TaskLabel = { id: string; name: string; color: string }
+
 export type TaskRow = {
   id: string
   key: string
@@ -19,10 +23,17 @@ export type TaskRow = {
   assignee: string
   mine: boolean
   labels: string[]
+  bucket?: 'tasks' | 'backlog'
+  isSubtask?: boolean
+  assigned?: boolean
+  assigneeImage?: string
+  dueDate?: string | null
+  subtaskCounts?: { completed: number; total: number }
+  labelDetails?: TaskLabel[]
 }
 
 export type TaskCard = TaskRow & { description: string; url: string }
-export type ProjectRef = { id: string; name: string; slug: string; workspaceId: string; workspaceName: string }
+export type ProjectRef = { id: string; name: string; slug: string; icon?: string | null; workspaceId: string; workspaceName: string }
 export type ProjectLink = { kaneoId: string; orcaId: string; pattern: string }
 type Selection = { projectId: string }
 type TaskSelection = Selection & { taskId: string }
@@ -47,7 +58,9 @@ declare module 'orca' {
     disconnect: { output: PanelState }
     projects: { output: { projects: ProjectRef[] } }
     selectProject: { input: Selection; output: PanelState }
-    tasks: { input: Selection; output: { tasks: TaskRow[] } }
+    tasks: { input: Selection; output: { tasks: TaskRow[]; columns: TaskColumn[]; includeSubtasks: boolean } }
+    taskRelations: { input: Selection; output: { relations: TaskRelation[] } }
+    avatar: { input: { url: string }; output: { src: string } }
     detail: { input: TaskSelection; output: { task: TaskCard } }
     copyLink: { input: TaskSelection; output: { copied: true } }
     chats: { output: { supported: boolean; groups: ChatGroup[] } }

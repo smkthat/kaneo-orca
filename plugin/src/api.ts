@@ -1,8 +1,11 @@
+import type { TaskColumn, TaskLabel, TaskRelation } from "./protocol.ts"
+
 export type Config = { apiUrl: string; webUrl: string; apiKey: string }
 export type Project = {
   id: string
   name: string
   slug: string
+  icon?: string | null
   workspaceId: string
   workspaceName: string
 }
@@ -19,6 +22,11 @@ export type Task = {
   dueDate: string | null
   description: string | null
   labels: string[]
+  labelDetails: TaskLabel[]
+  assigneeImage: string | null
+  subtaskCounts?: { completed: number; total: number }
+  bucket: 'tasks' | 'backlog'
+  isSubtask: boolean
 }
 
 function normalizeBaseUrl(raw: string): string {
@@ -133,22 +141,37 @@ export async function listProjects(config: Config): Promise<Project[]> {
     for (const entry of list(result)) {
       const project = record(entry)
       if (project.workspaceId !== workspaceId) return badResponse()
-      projects.push({ id: string(project.id), name: string(project.name), slug: string(project.slug), workspaceId, workspaceName })
+      projects.push({ id: string(project.id), name: string(project.name), slug: string(project.slug), ...('icon' in project ? { icon: nullableString(project.icon) } : {}), workspaceId, workspaceName })
     }
   }
   return projects
 }
 
-function labelNames(labels: unknown): string[] {
-  return list(labels).map(label => string(record(label).name))
+function labelsFrom(labels: unknown): TaskLabel[] {
+  return list(labels).map(value => {
+    const label = record(value)
+    const name = string(label.name)
+    return { id: nullableString(label.id) ?? name, name, color: nullableString(label.color) ?? '' }
+  })
 }
 
-function taskFrom(value: unknown, projectId: string, statusName?: string): Task {
+function countsFrom(value: unknown): Task['subtaskCounts'] {
+  if (value == null) return undefined
+  const { completed, total } = record(value)
+  if (typeof completed === 'number' && typeof total === 'number' &&
+      Number.isSafeInteger(completed) && Number.isSafeInteger(total) && completed >= 0 && total >= completed) {
+    return { completed, total }
+  }
+  return undefined
+}
+
+function taskFrom(value: unknown, projectId: string, statusName?: string, bucket?: Task['bucket']): Task {
   const row = record(value)
   if (row.projectId !== projectId) return badResponse()
   const status = string(row.status)
   const number = row.number
   if (number !== null && (typeof number !== 'number' || !Number.isInteger(number))) return badResponse()
+  const labelDetails = row.labels == null ? [] : labelsFrom(row.labels)
   return {
     id: string(row.id),
     projectId,
@@ -161,50 +184,88 @@ function taskFrom(value: unknown, projectId: string, statusName?: string): Task 
     assigneeName: nullableString(row.assigneeName),
     dueDate: nullableString(row.dueDate),
     description: nullableString(row.description),
-    labels: row.labels == null ? [] : labelNames(row.labels),
+    labels: labelDetails.map(label => label.name),
+    labelDetails,
+    assigneeImage: nullableString(row.assigneeImage),
+    subtaskCounts: countsFrom(row.subtaskCounts),
+    isSubtask: row.isSubtask === true,
+    bucket: bucket ?? (status === 'planned' || status === 'archived' ? 'backlog' : 'tasks'),
   }
 }
 
-export async function listTasks(config: Config, projectId: string): Promise<Task[]> {
+export async function listBoard(config: Config, projectId: string) {
   const tasks = new Map<string, Task>()
-  let page = 1
-  let relatedPage = 1
-  for (;;) {
+  const labels = new Map<string, Map<string, TaskLabel>>()
+  const columns = new Map<string, TaskColumn>()
+
+  function add(entries: unknown, statusName: string, bucket: Task['bucket']) {
+    for (const entry of list(entries)) {
+      const task = taskFrom(entry, projectId, statusName, bucket)
+      if (!tasks.has(task.id)) tasks.set(task.id, task)
+      if (!task.labelDetails.length) continue
+      const current = labels.get(task.id) ?? new Map<string, TaskLabel>()
+      for (const label of task.labelDetails) current.set(label.id, label)
+      labels.set(task.id, current)
+    }
+  }
+
+  async function load(page: number, relatedPage: number) {
     const query = new URLSearchParams({ page: String(page), relatedPage: String(relatedPage) })
     const result = record(await read(config, '/task/tasks/' + segment(projectId) + '?' + query))
     const board = record(result.data)
     const pagination = record(result.pagination)
-    if (board.id !== projectId) return badResponse()
-    const totalPages = pagination.totalPages
+    if (board.id !== projectId || pagination.page !== page ||
+        (relatedPage > 1 && pagination.relatedPage !== relatedPage)) return badResponse()
+    const { totalPages } = pagination
     const relatedTotalPages = pagination.relatedTotalPages ?? 1
-    for (const count of [totalPages, relatedTotalPages]) {
-      if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return badResponse()
-    }
-    // Проверяем продвижение, чтобы сервер не возвращал первую страницу повторно.
-    if (pagination.page !== page || (relatedPage > 1 && pagination.relatedPage !== relatedPage)) return badResponse()
-    function add(entries: unknown, statusName: string) {
-      for (const entry of list(entries)) {
-        const task = taskFrom(entry, projectId, statusName)
-        if (!tasks.has(task.id)) tasks.set(task.id, task)
-      }
-    }
+    if (typeof totalPages !== 'number' || typeof relatedTotalPages !== 'number' ||
+        !Number.isSafeInteger(totalPages) || !Number.isSafeInteger(relatedTotalPages) ||
+        totalPages < 0 || relatedTotalPages < 0) return badResponse()
+
     for (const column of list(board.columns)) {
       const row = record(column)
-      add(row.tasks, string(row.name))
+      const id = string(row.slug ?? row.id)
+      const name = string(row.name)
+      if (!columns.has(id)) columns.set(id, {
+        id, name, icon: nullableString(row.icon), isFinal: row.isFinal === true,
+        position: typeof row.position === 'number' && Number.isFinite(row.position) ? row.position : columns.size,
+      })
+      add(row.tasks, name, 'tasks')
     }
-    add(board.plannedTasks, 'Запланировано')
-    add(board.archivedTasks, 'Архив')
-    if (page >= Number(totalPages) && relatedPage >= Number(relatedTotalPages)) break
-    if (page < Number(totalPages)) page++
-    if (relatedPage < Number(relatedTotalPages)) relatedPage++
+    add(board.plannedTasks, 'Запланировано', 'backlog')
+    add(board.archivedTasks, 'Архив', 'backlog')
+    return { totalPages, relatedTotalPages, includeSubtasks: board.includeSubtasks !== false }
   }
-  return [...tasks.values()]
+
+  // Как в Kaneo: страницы меток отсчитываются отдельно для каждой страницы задач.
+  const first = await load(1, 1)
+  for (let page = 1; page <= Math.max(first.totalPages, 1); page++) {
+    const initial = page === 1 ? first : await load(page, 1)
+    for (let related = 2; related <= initial.relatedTotalPages; related++) await load(page, related)
+  }
+  for (const [id, task] of tasks) {
+    task.labelDetails = [...(labels.get(id)?.values() ?? [])]
+    task.labels = task.labelDetails.map(label => label.name)
+  }
+
+  return { tasks: [...tasks.values()], columns: [...columns.values()].sort((a, b) => a.position - b.position), includeSubtasks: first.includeSubtasks }
+}
+
+export async function listTaskRelations(config: Config, projectId: string): Promise<TaskRelation[]> {
+  const items = list(await read(config, '/task-relation/project/' + segment(projectId)))
+  return items.flatMap(item => {
+    const row = record(item)
+    return row.relationType === 'subtask'
+      ? [{ sourceTaskId: string(row.sourceTaskId), targetTaskId: string(row.targetTaskId), relationType: 'subtask' }]
+      : []
+  })
 }
 
 export async function getTask(config: Config, projectId: string, taskId: string): Promise<Task> {
   const id = segment(taskId)
   const task = taskFrom(await read(config, '/task/' + id), projectId)
   if (task.id !== taskId) return badResponse()
-  task.labels = labelNames(await read(config, '/label/task/' + id))
+  task.labelDetails = labelsFrom(await read(config, '/label/task/' + id))
+  task.labels = task.labelDetails.map(label => label.name)
   return task
 }
