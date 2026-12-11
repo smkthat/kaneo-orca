@@ -27,8 +27,8 @@ export function PanelFooter({
   const light = followsSystem ? !prefersDark : appearance.theme === "light";
 
   return (
-    <footer className="shrink-0 border-t border-border/80 px-2 py-1 text-xs text-muted-foreground">
-      <div className="flex min-w-0 items-center justify-between gap-2">
+    <footer className="relative flex h-9 shrink-0 items-center border-t border-border/80 px-2 text-xs text-muted-foreground">
+      <div className="flex w-full min-w-0 items-center justify-between gap-2">
         <span className="shrink-0" title="Версия плагина Kaneo для Orca">
           v{manifest.version}
         </span>
@@ -68,7 +68,10 @@ export function PanelFooter({
         </div>
       </div>
       {appearance.error && (
-        <p role="status" className="mt-1 text-destructive">
+        <p
+          role="status"
+          className="absolute right-2 bottom-full z-10 mb-1 max-w-[calc(100%-1rem)] rounded-md border bg-popover px-2 py-1 text-destructive"
+        >
           {appearance.error}
         </p>
       )}

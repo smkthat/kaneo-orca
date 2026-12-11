@@ -32,7 +32,31 @@ export type TaskRow = {
   labelDetails?: TaskLabel[]
 }
 
-export type TaskCard = TaskRow & { description: string; url: string }
+export type TaskCard = TaskRow & { description: string; url: string; number?: number | null }
+export type ActivityEntry = {
+  id: string
+  type: string
+  author: string
+  authorImage: string
+  createdAt: string
+  body: string
+}
+export type TaskReference = {
+  id: string
+  taskId: string
+  projectId: string
+  key: string
+  title: string
+  status: string
+  completed: boolean
+  assigned: boolean
+  assignee: string
+  kind: 'child' | 'parent' | 'blocked_by' | 'blocks' | 'related'
+}
+export type TaskSupplement = {
+  activity: ActivityEntry[] | null
+  references: TaskReference[] | null
+}
 export type ProjectRef = { id: string; name: string; slug: string; icon?: string | null; workspaceId: string; workspaceName: string }
 export type ProjectLink = { kaneoId: string; orcaId: string; pattern: string }
 type Selection = { projectId: string }
@@ -62,6 +86,9 @@ declare module 'orca' {
     taskRelations: { input: Selection; output: { relations: TaskRelation[] } }
     avatar: { input: { url: string }; output: { src: string } }
     detail: { input: TaskSelection; output: { task: TaskCard } }
+    taskSupplement: { input: TaskSelection; output: TaskSupplement }
+    branchPattern: { input: Selection; output: { pattern: string } }
+    copyText: { input: { text: string }; output: { copied: true } }
     copyLink: { input: TaskSelection; output: { copied: true } }
     chats: { output: { supported: boolean; groups: ChatGroup[] } }
     sendChat: { input: TaskSelection & { chatId: string; instruction: string }; output: { accepted: true } }

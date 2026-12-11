@@ -68,7 +68,7 @@ export function TaskList({
   return (
     <aside
       aria-label="Список задач"
-      className="kaneo-task-list min-h-0 min-w-0 flex-1 overflow-y-auto bg-muted/20"
+      className="kaneo-task-list panel-scroll min-w-0 flex-1 bg-muted/20"
     >
       {message && (
         <div className="p-3">

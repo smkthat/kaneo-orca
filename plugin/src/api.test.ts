@@ -1,6 +1,7 @@
 import { assert, test } from 'orca/testing'
 import { kaneoAvatarUrl, readAvatar } from './avatar.ts'
-import { checkConnection, getTask, listProjects, listBoard, normalizeApiUrl, normalizeWebUrl, taskWebUrl } from './api'
+import { loadActivity } from './task-activity.ts'
+import { checkConnection, getRelatedTasks, getTask, listProjects, listBoard, normalizeApiUrl, normalizeWebUrl, taskWebUrl } from './api'
 
 const config = {
   apiUrl: 'https://api.example.test/kaneo/api/',
@@ -163,4 +164,46 @@ test('читает локальный аватар Kaneo по публичном
     assert.equal(await readAvatar(config, relative, signal), 'data:image/png;base64,iVBORw==')
     assert.equal(await readAvatar(config, 'https://images.example.test/photo.png', signal), '')
   } finally { globalThis.fetch = original }
+})
+
+test('объединяет комментарии и события без повторения и сохраняет авторов', async () => {
+  const comment = {
+    id: 'c', taskId: 't', userId: 'u2', content: '**Результат**',
+    createdAt: '2026-12-11T00:00:00Z', user: { name: 'Ирина', image: '/api/user/avatar/fixture-photo' },
+  }
+  await withResponses({
+    '/kaneo/api/comment/t': [comment],
+    '/kaneo/api/activity/t': [
+      { ...comment, type: 'comment' },
+      { id: 's', taskId: 't', userId: 'u1', createdAt: '2026-12-10T00:00:00Z',
+        content: null, type: 'status_changed', eventData: {oldStatus: 'qa', newStatus: 'done'} },
+      { id: 'i', taskId: 't', userId: null, createdAt: '2026-12-12T00:00:00Z',
+        content: 'Импорт', type: 'comment', externalUserName: 'Олег' },
+    ],
+  }, async () => {
+    const activity = await loadActivity(config, 't', 'w', { id: 'u1', name: 'Ольга' },
+      new Map([['qa', 'Проверка'], ['done', 'Готово']]))
+    assert.deepEqual(activity.map(({ id, author, body }) => [id, author, body]), [
+      ['s', 'Ольга', 'Статус: Проверка → Готово'], ['c', 'Ирина', '**Результат**'], ['i', 'Олег', 'Импорт'],
+    ])
+    assert.equal(activity[1].authorImage, 'https://api.example.test/kaneo/api/user/avatar/fixture-photo')
+  })
+})
+
+test('различает подзадачу, родителя и направления блокировки', async () => {
+  const related = { id: 't2', title: 'Связь', status: 'qa', isCompleted: true, number: 42, projectId: 'q' }
+  const link = (id: string, type: string, fromTask: boolean) => ({
+    id, relationType: type, sourceTaskId: fromTask ? 't' : 't2', targetTaskId: fromTask ? 't2' : 't',
+    sourceTask: fromTask ? null : related, targetTask: fromTask ? related : null,
+  })
+  await withResponses({
+    '/kaneo/api/task-relation/t': [
+      link('child', 'subtask', true), link('parent', 'subtask', false), link('out', 'blocks', true),
+      link('in', 'blocks', false), link('peer', 'related', false),
+    ],
+  }, async () => {
+    const relations = await getRelatedTasks(config, 't')
+    assert.deepEqual(relations.map(row => row.kind), ['child', 'parent', 'blocks', 'blocked_by', 'related'])
+    assert.ok(relations.every(row => row.taskId === 't2' && row.projectId === 'q' && row.completed))
+  })
 })

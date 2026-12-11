@@ -18,7 +18,13 @@ export function priorityName(priority: string) {
   return (priorityNames.get(priority) ?? priority) || "Без приоритета";
 }
 
-export function TaskAssignee({ task, className }: { task: TaskRow; className?: string }) {
+export function TaskAssignee({
+  task,
+  className,
+}: {
+  task: Pick<TaskRow, "assignee" | "assigned" | "assigneeImage">;
+  className?: string;
+}) {
   const ref = useRef<HTMLSpanElement>(null);
   const assigned = task.assigned ?? Boolean(task.assignee);
   const image = useTaskAvatar(assigned ? task.assigneeImage : undefined, ref);

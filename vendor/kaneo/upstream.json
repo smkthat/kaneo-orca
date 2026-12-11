@@ -34,6 +34,12 @@
     "apps/web/src/lib/label-color.ts": "aeea1fdb5094bcf2817ce4121d1aa848feeb3ed916561bd11e020784ba8f7f1d",
     "apps/web/src/lib/subtask-tree.ts": "5d0c16cb4b00141a0556e18eddf70cfb21159a531bab0932122c02b8c9e4ca7a",
     "apps/web/src/lib/resolve-avatar-src.ts": "aaa7b98501d14c8aa036df2b06d2efab76c4aa96c11316fd04fd2d8b58427587",
-    "apps/web/src/fetchers/get-api-url.ts": "ec8c96d22ffbcefd1106dbf919e7fc3e7a2aa4cbf028f808e7e6d54f344fe0a3"
+    "apps/web/src/fetchers/get-api-url.ts": "ec8c96d22ffbcefd1106dbf919e7fc3e7a2aa4cbf028f808e7e6d54f344fe0a3",
+    "apps/web/src/components/ui/menu.tsx": "1125332cc0356fd13c033a57661fa17ab48a33d84b4c1be094cbe581d18493a0",
+    "apps/web/src/components/ui/kbd.tsx": "ac24870e7910b2e00664e3ea498d4ec3a8a82709243a9f3c63450f193228bef7",
+    "apps/web/src/components/task/header/branch-name.ts": "51ebc057c615893e1b27e963be6ea8f3ef313f236dff384fb0d6d7e239e10d39",
+    "apps/web/src/components/task/sections/section-header.tsx": "a96010ff977c346d3615c0cbc8511f507f27b88706f1ecb7a6e5c12c83eabb85",
+    "apps/web/src/components/task/sections/task-reference-row.tsx": "f100d5487b92b4682d0812d31c4d5d6aa64a325f5032c54f1a0dfe07807adf00",
+    "apps/web/src/components/task/sections/section-row-class.ts": "5260c71f2191bdd208935e2cbccd46dad28765b66eb630baf38b4c41028f72cb"
   }
 }

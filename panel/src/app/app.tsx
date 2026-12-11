@@ -72,7 +72,7 @@ export function App() {
   }
 
   return (
-    <main className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
+    <main className="flex h-full flex-col overflow-clip bg-background text-foreground">
       {!connection && (
         <header className="flex items-center gap-2 border-b px-3 py-2">
           <img src={kaneoIcon} alt="" className="size-5 rounded-sm" />
@@ -138,9 +138,10 @@ function TaskDesk({
   const [mine, setMine] = useState(false);
   const [selected, setSelected] = useState("");
   const [mobileDetail, setMobileDetail] = useState(false);
+  const [detailDismissed, setDetailDismissed] = useState(false);
   const [busy, setBusy] = useState(true);
   const [notice, setNotice] = useState("Загрузка проектов…");
-  const [failed, setFailed] = useState<"projects" | { projectId: string }>();
+  const [failed, setFailed] = useState<"projects" | { projectId: string; taskId?: string }>();
   const version = useRef(0);
   const desk = useRef<HTMLDivElement>(null);
   const mobile = useSyncExternalStore(subscribeWidth, () => narrow.matches);
@@ -154,10 +155,11 @@ function TaskDesk({
     setRelations([]);
     setSelected("");
     setMobileDetail(false);
+    setDetailDismissed(false);
     return ++version.current;
   }
 
-  async function loadTasks(id: string) {
+  async function loadTasks(id: string, linkedTaskId?: string) {
     const current = start("Загрузка задач…");
     try {
       if (id !== projectId) {
@@ -176,9 +178,10 @@ function TaskDesk({
       setRows(tasks);
       setColumns(columns);
       setNotice("");
+      if (linkedTaskId) showTask(linkedTaskId, tasks);
     } catch (error) {
       if (current !== version.current) return;
-      setFailed({ projectId: id });
+      setFailed({ projectId: id, taskId: linkedTaskId });
       setNotice(describeError(error, "Не удалось загрузить задачи."));
     } finally {
       if (current === version.current) setBusy(false);
@@ -213,6 +216,21 @@ function TaskDesk({
     };
   }, []);
 
+  function showTask(id: string, entries: TaskRow[]) {
+    const bucket = entries.find((task) => task.id === id)?.bucket;
+    if (bucket) setScope(bucket);
+    setSelected(id);
+    setMobileDetail(true);
+    setDetailDismissed(false);
+  }
+
+  function openLinkedTask(nextProject: string, id: string) {
+    setQuery("");
+    setMine(false);
+    if (nextProject !== projectId) void loadTasks(nextProject, id);
+    else showTask(id, rows);
+  }
+
   const search = query.trim().toLocaleLowerCase();
   const filtered = Boolean(search || mine);
   const matching = filtered
@@ -225,13 +243,21 @@ function TaskDesk({
   const visible = matching.filter(
     (task) => task.bucket === scope && (includeSubtasks || !relations.length || !task.isSubtask),
   );
-  const task = matching.find((task) => task.id === selected) ?? (!mobile ? visible[0] : undefined);
-  const taskId = task?.id ?? "";
+  const task = selected
+    ? rows.find((task) => task.id === selected)
+    : !mobile
+      ? visible[0]
+      : undefined;
+  const taskId = detailDismissed ? "" : selected || task?.id || "";
   const detailOpen = mobileDetail && !!taskId;
   const message =
     notice || (filtered && !visible.length ? "По этому фильтру задач не найдено." : "");
   const retry =
-    failed === "projects" ? refresh : failed ? () => loadTasks(failed.projectId) : undefined;
+    failed === "projects"
+      ? refresh
+      : failed
+        ? () => loadTasks(failed.projectId, failed.taskId)
+        : undefined;
   const groups = scope === "backlog" ? (busy || failed ? [] : backlog) : columns;
 
   return (
@@ -243,9 +269,15 @@ function TaskDesk({
           busy={busy}
           scope={scope}
           query={query}
-          onQuery={setQuery}
+          onQuery={(value) => {
+            setSelected("");
+            setQuery(value);
+          }}
           mine={mine}
-          onMine={() => setMine(!mine)}
+          onMine={() => {
+            setSelected("");
+            setMine(!mine);
+          }}
           count={visible.length}
           onProject={(id) => {
             setQuery("");
@@ -258,6 +290,7 @@ function TaskDesk({
             setScope(next);
             setSelected("");
             setMobileDetail(false);
+            setDetailDismissed(false);
           }}
         />
         <TaskList
@@ -269,11 +302,8 @@ function TaskDesk({
           message={message}
           retry={retry}
           filtered={filtered}
-          selected={taskId}
-          onSelect={(id) => {
-            setSelected(id);
-            setMobileDetail(true);
-          }}
+          selected={selected || taskId}
+          onSelect={(id) => showTask(id, rows)}
         />
         <PanelFooter appearance={appearance} account={account} />
       </div>
@@ -282,10 +312,14 @@ function TaskDesk({
         taskId={taskId}
         projectId={projectId}
         projects={projects}
+        rows={rows}
+        columns={columns}
+        onOpenTask={openLinkedTask}
         column={task && [...columns, ...backlog].find((column) => column.id === task.status)}
         mobileOpen={mobile && detailOpen}
         onBack={() => {
           setMobileDetail(false);
+          setDetailDismissed(true);
           requestAnimationFrame(() =>
             desk.current?.querySelector<HTMLButtonElement>('aside [aria-current="true"]')?.focus(),
           );

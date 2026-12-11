@@ -1,5 +1,6 @@
 import { useId, type ReactNode } from "react";
 import { Button, type ButtonProps } from "@/components/ui/button";
+import { cn } from "@/lib/cn";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -39,6 +40,7 @@ export function Picker({
   placeholder = "Выберите…",
   disabled,
   compact,
+  size = compact ? "sm" : "default",
 }: {
   label: string;
   value: string;
@@ -48,6 +50,7 @@ export function Picker({
   placeholder?: string;
   disabled?: boolean;
   compact?: boolean;
+  size?: "default" | "sm";
 }) {
   const id = useId();
   const items = (groups ? groups.flatMap((group) => group.items) : options).map((option) => ({
@@ -55,7 +58,11 @@ export function Picker({
     label: option.label,
   }));
   const renderItem = (option: Choice) => (
-    <SelectItem key={option.id} value={option.id}>
+    <SelectItem
+      key={option.id}
+      value={option.id}
+      className={size === "sm" ? "min-h-7 text-xs sm:min-h-7 sm:text-xs" : undefined}
+    >
       {option.label}
     </SelectItem>
   );
@@ -71,8 +78,11 @@ export function Picker({
         <SelectTrigger
           id={id}
           aria-label={label}
-          className="w-full min-w-0"
-          size={compact ? "sm" : "default"}
+          className={cn(
+            "w-full min-w-0",
+            size === "sm" && "min-h-7 text-[13px] sm:min-h-7 sm:text-[13px]",
+          )}
+          size={size}
         >
           <SelectValue placeholder={placeholder} />
         </SelectTrigger>

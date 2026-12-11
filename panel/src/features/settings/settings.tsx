@@ -3,11 +3,17 @@ import { ArrowLeft, Plus } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { cn } from "@/lib/cn";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
 import type { PanelState, ProjectLink, ProjectRef } from "../../../../plugin/src/protocol";
 import { Field, IconButton, Picker, projectGroups, Status, type Choice } from "../../app/controls";
+import { segmentedGroupClass, segmentedItemClass } from "../../app/segmented-control";
 import { describeError, request } from "../../integration/orca/bridge";
 import { defaultPattern, idToken, resolveLink } from "./project-links";
+
+const compactButton = "h-7 px-2.5 text-xs sm:h-7 sm:text-xs";
+const compactInput = "h-7 [&_[data-slot=input]]:h-full [&_[data-slot=input]]:text-[13px]";
+const settingsContent = "mx-auto w-full min-w-0 max-w-xl px-3 py-3 sm:px-4";
 
 export function Settings({
   connection,
@@ -49,31 +55,58 @@ export function Settings({
   }
 
   return (
-    <section aria-label="Настройки" className="min-h-0 flex-1 overflow-y-auto">
-      <header className="flex items-center gap-2 border-b px-3 py-2">
-        {connection.connected && (
-          <IconButton label="К задачам" onClick={onBack}>
-            <ArrowLeft />
-          </IconButton>
-        )}
-        <h1 className="font-semibold">Настройки</h1>
-      </header>
-      <Tabs defaultValue="connection" className="mx-auto max-w-xl p-3 sm:p-5">
-        <TabsList aria-label="Раздел настроек" className="flex-wrap">
-          <TabsTab value="connection">Подключение</TabsTab>
-          {connection.connected && <TabsTab value="links">Привязки проектов</TabsTab>}
-        </TabsList>
-        <TabsPanel value="connection" className="mt-4 grid gap-3">
+    <section aria-label="Настройки" className="panel-scroll flex-1 text-[13px]">
+      <Tabs
+        defaultValue="connection"
+        className="gap-0 [&_[data-slot=label]]:text-xs [&_[role=status]]:text-xs"
+      >
+        <header className="sticky top-0 z-10 bg-background">
+          <div className="flex h-10 items-center gap-1 border-b border-border/80 px-2">
+            {connection.connected && (
+              <IconButton label="К задачам" className="size-7" onClick={onBack}>
+                <ArrowLeft className="size-4" />
+              </IconButton>
+            )}
+            <h1 className="px-1 text-sm font-medium">Настройки</h1>
+          </div>
+          {connection.connected && (
+            <div className="flex min-h-10 items-center border-b border-border/80 px-2 py-1">
+              <TabsList
+                aria-label="Раздел настроек"
+                className={cn(
+                  segmentedGroupClass,
+                  "[&_[data-slot=tab-indicator]]:bg-accent [&_[data-slot=tab-indicator]]:shadow-xs/5 dark:[&_[data-slot=tab-indicator]]:bg-accent",
+                )}
+              >
+                <TabsTab
+                  value="connection"
+                  className={cn(segmentedItemClass, "grow-0 border-0 sm:h-full sm:text-xs")}
+                >
+                  Подключение
+                </TabsTab>
+                <TabsTab
+                  value="links"
+                  className={cn(segmentedItemClass, "grow-0 border-0 sm:h-full sm:text-xs")}
+                >
+                  Привязки проектов
+                </TabsTab>
+              </TabsList>
+            </div>
+          )}
+        </header>
+        <TabsPanel value="connection" className={cn(settingsContent, "grid grid-cols-1 gap-2.5")}>
           {connection.connected ? (
             <>
               <div className="min-w-0">
                 <p className="font-medium">{connection.account || "Подключено"}</p>
-                <p className="break-all text-sm text-muted-foreground">{connection.webUrl}</p>
+                <p className="break-all text-xs text-muted-foreground">{connection.webUrl}</p>
               </div>
               <div>
                 <Button
                   disabled={busy}
                   variant="outline"
+                  size="xs"
+                  className={compactButton}
                   onClick={() => run(() => request("disconnect"), "Отключаем аккаунт…")}
                 >
                   Отключить аккаунт
@@ -81,10 +114,12 @@ export function Settings({
               </div>
             </>
           ) : (
-            <form onSubmit={submit} autoComplete="off" className="grid gap-3">
+            <form onSubmit={submit} autoComplete="off" className="grid grid-cols-1 gap-2.5">
               <Field label="Адрес API">
                 {(id) => (
                   <Input
+                    size="sm"
+                    className={compactInput}
                     id={id}
                     name="apiUrl"
                     type="url"
@@ -99,6 +134,8 @@ export function Settings({
               <Field label="Адрес веб-приложения">
                 {(id) => (
                   <Input
+                    size="sm"
+                    className={compactInput}
                     id={id}
                     name="webUrl"
                     type="url"
@@ -113,6 +150,8 @@ export function Settings({
               <Field label="API-ключ">
                 {(id) => (
                   <Input
+                    size="sm"
+                    className={compactInput}
                     id={id}
                     name="apiKey"
                     type="password"
@@ -123,7 +162,7 @@ export function Settings({
                 )}
               </Field>
               <div>
-                <Button type="submit" disabled={busy}>
+                <Button type="submit" size="xs" className={compactButton} disabled={busy}>
                   Подключить
                 </Button>
               </div>
@@ -132,7 +171,7 @@ export function Settings({
           {feedback && <Status>{feedback}</Status>}
         </TabsPanel>
         {connection.connected && (
-          <TabsPanel value="links" className="mt-4">
+          <TabsPanel value="links" className={settingsContent}>
             <ProjectLinks />
           </TabsPanel>
         )}
@@ -207,43 +246,46 @@ function ProjectLinks() {
     return link ? [{ project, link }] : [];
   });
   return (
-    <div className="grid gap-3">
+    <div className="grid grid-cols-1 gap-2.5">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="font-semibold">Привязки проектов</h2>
+        <h2 className="text-sm font-medium">Привязки проектов</h2>
         <IconButton
           label="Добавить привязку"
-          variant="outline"
+          className="size-7"
           disabled={!projects.length || !orca.length || busy}
           onClick={() => {
             setFeedback("");
             setEditor(draft(""));
           }}
         >
-          <Plus />
+          <Plus className="size-4" />
         </IconButton>
       </div>
-      <p className="text-sm text-muted-foreground">
+      <p className="text-xs leading-relaxed text-muted-foreground">
         Проекты с одинаковыми названиями связываются автоматически. Ручная привязка имеет приоритет.
       </p>
       {!orca.length && <Status>В Orca пока нет проектов.</Status>}
       {rows.length ? (
-        <ul className="divide-y rounded-lg border">
+        <ul className="divide-y divide-border/60 rounded-lg border border-border/80 bg-card">
           {rows.map(({ project, link }) => (
-            <li key={project.id} className="flex items-center justify-between gap-2 p-2.5">
+            <li key={project.id} className="flex items-center justify-between gap-2 px-2.5 py-1.5">
               <div className="min-w-0">
-                <p className="break-words text-sm">
+                <p className="break-words">
                   {project.name} →{" "}
                   {orca.find((row) => row.id === link.orcaId)?.label ?? "Проект Orca недоступен"}
                 </p>
-                <div className="mt-1 flex flex-wrap items-center gap-2">
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                   {!links.some((row) => row.kaneoId === project.id) && (
-                    <Badge variant="secondary">auto</Badge>
+                    <Badge variant="secondary" size="sm">
+                      auto
+                    </Badge>
                   )}
                   <code className="break-all text-xs text-muted-foreground">{link.pattern}</code>
                 </div>
               </div>
               <Button
-                size="sm"
+                size="xs"
+                className={compactButton}
                 variant="ghost"
                 disabled={busy}
                 aria-label={`Изменить привязку ${project.name}`}
@@ -262,7 +304,7 @@ function ProjectLinks() {
       )}
       {editor && (
         <form
-          className="grid gap-3 rounded-lg border p-3"
+          className="grid grid-cols-1 gap-2.5 rounded-lg border border-border/80 bg-card p-2.5"
           onSubmit={(event) => {
             event.preventDefault();
             if (editor.kaneoId && editor.orcaId)
@@ -270,6 +312,7 @@ function ProjectLinks() {
           }}
         >
           <Picker
+            size="sm"
             label="Проект Kaneo"
             value={editor.kaneoId}
             disabled={busy}
@@ -277,6 +320,7 @@ function ProjectLinks() {
             onChange={(id) => setEditor(draft(id))}
           />
           <Picker
+            size="sm"
             label="Проект Orca"
             value={editor.orcaId}
             disabled={busy}
@@ -286,6 +330,8 @@ function ProjectLinks() {
           <Field label="Шаблон ветки">
             {(id) => (
               <Input
+                size="sm"
+                className={compactInput}
                 id={id}
                 value={editor.pattern}
                 required
@@ -300,6 +346,7 @@ function ProjectLinks() {
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <Badge
               variant="secondary"
+              size="sm"
               render={
                 <button type="button" disabled={busy} aria-label="Вставить {id} в конец шаблона" />
               }
@@ -318,16 +365,29 @@ function ProjectLinks() {
               Ключ задачи, например <code>infra-2</code>
             </span>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <Button type="submit" disabled={busy || !editor.kaneoId || !editor.orcaId}>
+          <div className="flex flex-wrap gap-1.5">
+            <Button
+              type="submit"
+              size="xs"
+              className={compactButton}
+              disabled={busy || !editor.kaneoId || !editor.orcaId}
+            >
               Сохранить
             </Button>
-            <Button variant="outline" disabled={busy} onClick={() => setEditor(undefined)}>
+            <Button
+              variant="outline"
+              size="xs"
+              className={compactButton}
+              disabled={busy}
+              onClick={() => setEditor(undefined)}
+            >
               Отмена
             </Button>
             {links.some((link) => link.kaneoId === editor.kaneoId) && (
               <Button
                 variant="ghost"
+                size="xs"
+                className={compactButton}
                 disabled={busy}
                 onClick={() =>
                   save(() => request("removeProjectLink", { kaneoId: editor.kaneoId }))

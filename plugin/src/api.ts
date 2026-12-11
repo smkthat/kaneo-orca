@@ -1,4 +1,4 @@
-import type { TaskColumn, TaskLabel, TaskRelation } from "./protocol.ts"
+import type { TaskColumn, TaskLabel, TaskRelation, TaskReference } from "./protocol.ts"
 
 export type Config = { apiUrl: string; webUrl: string; apiKey: string }
 export type Project = {
@@ -261,11 +261,100 @@ export async function listTaskRelations(config: Config, projectId: string): Prom
   })
 }
 
-export async function getTask(config: Config, projectId: string, taskId: string): Promise<Task> {
-  const id = segment(taskId)
-  const task = taskFrom(await read(config, '/task/' + id), projectId)
+export async function getTaskSummary(config: Config, projectId: string, taskId: string): Promise<Task> {
+  const task = taskFrom(await read(config, '/task/' + segment(taskId)), projectId)
   if (task.id !== taskId) return badResponse()
+  return task
+}
+
+export async function getTask(config: Config, projectId: string, taskId: string): Promise<Task> {
+  const task = await getTaskSummary(config, projectId, taskId)
+  const id = segment(taskId)
   task.labelDetails = labelsFrom(await read(config, '/label/task/' + id))
   task.labels = task.labelDetails.map(label => label.name)
   return task
+}
+
+type ActivityActor = { name: string; image: string | null }
+type TaskEvent = {
+  id: string
+  type: string
+  userId: string | null
+  createdAt: string
+  content: string
+  externalUserName: string | null
+  data: Record<string, unknown> | null
+}
+
+export async function getActivity(config: Config, taskId: string): Promise<TaskEvent[]> {
+  return list(await read(config, '/activity/' + segment(taskId))).map(value => {
+    const row = record(value)
+    if (row.taskId !== taskId) return badResponse()
+    return {
+      id: string(row.id), type: string(row.type), userId: nullableString(row.userId),
+      createdAt: string(row.createdAt), content: nullableString(row.content) ?? '',
+      externalUserName: nullableString(row.externalUserName),
+      data: row.eventData && typeof row.eventData === 'object' && !Array.isArray(row.eventData)
+        ? record(row.eventData) : null,
+    }
+  })
+}
+
+export async function getComments(config: Config, taskId: string) {
+  return list(await read(config, '/comment/' + segment(taskId))).map(value => {
+    const row = record(value)
+    if (row.taskId !== taskId) return badResponse()
+    const user = record(row.user)
+    return {
+      id: string(row.id), userId: string(row.userId), createdAt: string(row.createdAt),
+      content: string(row.content), actor: { name: string(user.name), image: nullableString(user.image) },
+    }
+  })
+}
+
+export async function getWorkspaceActors(config: Config, workspaceId: string) {
+  const query = new URLSearchParams({ organizationId: workspaceId })
+  const payload = record(await read(config, '/auth/organization/list-members?' + query))
+  const actors = new Map<string, ActivityActor>()
+  for (const value of list(payload.members)) {
+    const user = record(record(value).user)
+    actors.set(string(user.id), { name: string(user.name), image: nullableString(user.image) })
+  }
+  return actors
+}
+
+type RelatedTask = Omit<TaskReference, 'key'> & { number: number | null }
+
+export async function getRelatedTasks(config: Config, taskId: string): Promise<RelatedTask[]> {
+  return list(await read(config, '/task-relation/' + segment(taskId))).flatMap(value => {
+    const row = record(value)
+    const source = row.sourceTaskId === taskId
+    if (!source && row.targetTaskId !== taskId) return []
+    const other = source ? row.targetTask : row.sourceTask
+    if (!other) return []
+    const task = record(other)
+    const type = row.relationType
+    if (type !== 'subtask' && type !== 'blocks' && type !== 'related') return []
+    const otherId = string(task.id)
+    if (otherId === taskId || otherId !== (source ? row.targetTaskId : row.sourceTaskId)) return []
+    const kind = type === 'subtask' ? (source ? 'child' : 'parent') :
+      type === 'blocks' ? (source ? 'blocks' : 'blocked_by') : 'related'
+    return [{
+      id: string(row.id), kind, taskId: otherId, projectId: string(task.projectId),
+      number: typeof task.number === 'number' ? task.number : null,
+      title: string(task.title), status: string(task.status), completed: task.isCompleted === true,
+      assigned: Boolean(task.userId), assignee: nullableString(task.assigneeName) ?? '',
+    }]
+  })
+}
+
+export async function getBranchPattern(config: Config, projectId: string) {
+  const path = '/project/' + segment(projectId)
+  const patterns = await Promise.all(['github', 'gitea', 'gitlab'].map(async provider => {
+    try {
+      const result = await read(config, '/' + provider + '-integration' + path)
+      return result == null ? '' : nullableString(record(result).branchPattern) ?? ''
+    } catch { return '' }
+  }))
+  return patterns.find(Boolean) ?? ''
 }

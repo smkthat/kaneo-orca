@@ -14,6 +14,7 @@ import projectIcons from "@/constants/project-icons";
 import { cn } from "@/lib/cn";
 import type { ProjectRef } from "../../../../plugin/src/protocol";
 import { IconButton, projectGroups } from "../../app/controls";
+import { segmentedGroupClass, segmentedItemClass } from "../../app/segmented-control";
 
 export type TaskScope = "tasks" | "backlog";
 
@@ -128,20 +129,15 @@ export function TaskToolbar({
         </IconButton>
       </div>
       <div className="flex min-h-10 items-center gap-1 border-b border-border/80 px-2 py-1">
-        <nav
-          aria-label="Область задач"
-          className="flex h-7 shrink-0 items-center gap-0.5 rounded-lg border border-border/80 bg-background p-0.5 dark:bg-input/32"
-        >
+        <nav aria-label="Область задач" className={segmentedGroupClass}>
           {scopes.map(({ id, label }) => (
             <button
               key={id}
               type="button"
               aria-pressed={scope === id}
               className={cn(
-                "inline-flex h-full cursor-pointer items-center rounded-[calc(var(--radius-lg)-3px)] px-1.5 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring sm:px-2",
-                scope === id
-                  ? "bg-accent text-foreground shadow-xs/5"
-                  : "text-muted-foreground hover:text-foreground",
+                segmentedItemClass,
+                scope === id ? "bg-accent text-foreground shadow-xs/5" : undefined,
               )}
               onClick={() => onScope(id)}
             >

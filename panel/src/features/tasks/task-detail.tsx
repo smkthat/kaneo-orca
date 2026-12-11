@@ -1,21 +1,8 @@
-import DOMPurify from "dompurify";
-import { marked } from "marked";
-import {
-  ArrowLeft,
-  CalendarDays,
-  ChevronRight,
-  ExternalLink,
-  GitBranch,
-  Link,
-  MessageSquareShare,
-  Tag,
-} from "lucide-react";
+import { CalendarDays, GitBranch, MessageSquareShare, Tag } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { propertyChipClass } from "@/components/custom-fields/property-chip-class";
-import projectIcons from "@/constants/project-icons";
 import { cn } from "@/lib/cn";
-import { Button } from "@/components/ui/button";
-import type { ProjectRef, TaskCard, TaskColumn } from "../../../../plugin/src/protocol";
+import type { ProjectRef, TaskCard, TaskColumn, TaskRow } from "../../../../plugin/src/protocol";
 import { IconButton, Status } from "../../app/controls";
 import { describeError, httpUrl, request } from "../../integration/orca/bridge";
 import { ChatForm } from "../chat/chat-form";
@@ -28,6 +15,10 @@ import {
   TaskLabel,
 } from "./task-properties";
 
+import { TaskHeader } from "./task-header";
+import { TaskMarkdown } from "./task-markdown";
+import { TaskSections } from "./task-sections";
+
 const detailChip = cn(
   propertyChipClass,
   "h-8 bg-accent/30 text-foreground hover:bg-accent/30 [&_svg]:size-3.5 [&_svg]:shrink-0",
@@ -37,47 +28,14 @@ const dueDateFormatter = new Intl.DateTimeFormat("ru", {
   month: "short",
 });
 
-function safeMarkdown(description: string) {
-  const parsed = marked.parse(description, { async: false });
-  const clean = DOMPurify.sanitize(parsed, {
-    USE_PROFILES: { html: true },
-    ALLOW_DATA_ATTR: false,
-    RETURN_DOM_FRAGMENT: true,
-    FORBID_TAGS: [
-      "img",
-      "video",
-      "audio",
-      "source",
-      "picture",
-      "form",
-      "button",
-      "style",
-      "iframe",
-    ],
-    FORBID_ATTR: ["style", "id", "name", "target", "download", "ping"],
-  });
-  const fragment = document.createElement("div");
-  fragment.append(clean);
-  for (const input of fragment.querySelectorAll("input")) {
-    if (input.type === "checkbox") input.disabled = true;
-    else input.remove();
-  }
-  for (const link of fragment.querySelectorAll<HTMLAnchorElement>("a[href]")) {
-    link.dataset.href = httpUrl(link.getAttribute("href") ?? "");
-    link.removeAttribute("href");
-    if (link.dataset.href && window.orca?.shell) {
-      link.setAttribute("role", "link");
-      link.tabIndex = 0;
-    }
-  }
-  return fragment.innerHTML;
-}
-
 export function TaskDetail({
   taskId,
   projectId,
   projects,
   column,
+  columns,
+  rows,
+  onOpenTask,
   mobileOpen,
   onBack,
 }: {
@@ -85,6 +43,9 @@ export function TaskDetail({
   projectId: string;
   projects: ProjectRef[];
   column?: TaskColumn;
+  columns: TaskColumn[];
+  rows: TaskRow[];
+  onOpenTask: (projectId: string, taskId: string) => void;
   mobileOpen: boolean;
   onBack: () => void;
 }) {
@@ -93,7 +54,7 @@ export function TaskDetail({
   const [attempt, setAttempt] = useState(0);
   const [action, setAction] = useState<"chat" | "worktree">();
   const [feedback, setFeedback] = useState("");
-  const [copying, setCopying] = useState(false);
+  const [headerFeedback, setHeaderFeedback] = useState("");
   const formArea = useRef<HTMLDivElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
   const chatButton = useRef<HTMLButtonElement>(null);
@@ -122,41 +83,25 @@ export function TaskDetail({
     if (action) formArea.current?.focus();
   }, [action]);
 
+  useEffect(() => {
+    if (!headerFeedback) return;
+    const timeout = window.setTimeout(() => setHeaderFeedback(""), 3200);
+    return () => window.clearTimeout(timeout);
+  }, [headerFeedback]);
+
   async function open(value: string) {
     const url = httpUrl(value);
     if (!url || !window.orca?.shell) return;
     try {
       const result = await window.orca.shell.openExternal(url);
       if (result.reason === "consent-unavailable")
-        setFeedback("Вернитесь в окно Orca и откройте ссылку ещё раз.");
+        setHeaderFeedback("Вернитесь в окно Orca и откройте ссылку ещё раз.");
     } catch (error) {
-      setFeedback(describeError(error, "Не удалось открыть ссылку."));
+      setHeaderFeedback(describeError(error, "Не удалось открыть ссылку."));
     }
   }
 
-  async function copy(url: string) {
-    setCopying(true);
-    try {
-      try {
-        await navigator.clipboard.writeText(url);
-      } catch {
-        await request("copyLink", { taskId, projectId });
-      }
-      setFeedback("Ссылка скопирована.");
-    } catch {
-      setFeedback("Не удалось скопировать ссылку.");
-    } finally {
-      setCopying(false);
-    }
-  }
-
-  const url = task ? httpUrl(task.url) : "";
   const project = projects.find(({ id }) => id === projectId);
-  const projectIcon = project?.icon;
-  const ProjectIcon =
-    projectIcon && Object.hasOwn(projectIcons, projectIcon)
-      ? projectIcons[projectIcon as keyof typeof projectIcons]
-      : projectIcons.Layout;
   const statusName = column?.name || task?.statusName || task?.status || "Без статуса";
   const statusColumn = column ?? {
     id: task?.status ?? "",
@@ -176,46 +121,18 @@ export function TaskDetail({
   }
 
   return (
-    <section aria-label="Карточка задачи" className="min-w-0 overflow-y-auto">
-      <div className="sticky top-0 z-10 flex min-h-11 flex-wrap items-center gap-1 border-b border-border bg-background px-2 sm:min-h-12 sm:gap-2 sm:pr-2.5 sm:pl-5">
-        <IconButton ref={backButton} label="К списку задач" className="panel-back" onClick={onBack}>
-          <ArrowLeft />
-        </IconButton>
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
-          {project && (
-            <>
-              <ProjectIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-              <span className="truncate font-medium text-[13px] text-muted-foreground">
-                {project.name}
-              </span>
-              {task && (
-                <ChevronRight aria-hidden className="size-3 shrink-0 text-muted-foreground/60" />
-              )}
-            </>
-          )}
-          {task && (
-            <span className="shrink-0 font-medium font-mono text-foreground text-xs">
-              {task.key}
-            </span>
-          )}
-          {!project && !task && (
-            <span className="text-muted-foreground text-xs">Карточка задачи</span>
-          )}
-        </div>
-        {url && (
-          <div className="ml-auto flex items-center gap-1">
-            {window.orca?.shell && (
-              <Button variant="ghost" size="sm" onClick={() => open(url)}>
-                <ExternalLink />
-                Открыть в Kaneo
-              </Button>
-            )}
-            <IconButton label="Скопировать ссылку" disabled={copying} onClick={() => copy(url)}>
-              <Link />
-            </IconButton>
-          </div>
-        )}
-      </div>
+    <section aria-label="Карточка задачи" className="task-detail panel-scroll min-w-0">
+      <TaskHeader
+        task={task}
+        project={project}
+        rows={rows}
+        backRef={backButton}
+        onBack={onBack}
+        onSelect={(id) => onOpenTask(projectId, id)}
+        onExternal={open}
+        onFeedback={setHeaderFeedback}
+        feedback={headerFeedback}
+      />
       {!task ? (
         <div className="p-3">
           <Status
@@ -232,7 +149,7 @@ export function TaskDetail({
           </Status>
         </div>
       ) : (
-        <div className="min-w-0 px-5 pt-5 pb-10 lg:px-9 lg:pt-7">
+        <div className="min-w-0 px-[clamp(0.75rem,4cqi,2.25rem)] pt-5 pb-10 lg:pt-7">
           <h2 className="break-words pb-4 font-heading font-semibold text-2xl text-foreground leading-[1.25] tracking-[-0.02em]">
             {task.title}
           </h2>
@@ -274,58 +191,63 @@ export function TaskDetail({
           </div>
           {task.description?.trim() ? (
             <div className="kaneo-tiptap-content">
-              <div
-                aria-label="Описание"
-                className="task-markdown ProseMirror min-w-0 overflow-x-auto break-words"
-                dangerouslySetInnerHTML={{ __html: safeMarkdown(task.description) }}
-                onClick={(event) => {
-                  const link = (event.target as Element).closest("a[data-href]");
-                  if (link instanceof HTMLElement) void open(link.dataset.href ?? "");
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && event.target instanceof HTMLAnchorElement)
-                    void open(event.target.dataset.href ?? "");
-                }}
+              <TaskMarkdown
+                label="Описание"
+                content={task.description}
+                className="ProseMirror"
+                onOpen={open}
               />
             </div>
           ) : (
             <p className="pb-6 text-sm text-muted-foreground">Описание пока не добавлено.</p>
           )}
-          {action ? (
-            <div ref={formArea} tabIndex={-1} className="outline-none">
-              {action === "chat" ? (
-                <ChatForm {...{ projectId, task, projects }} onClose={close} />
-              ) : (
-                <WorktreeForm {...{ projectId, task, projects }} onClose={close} />
-              )}
-            </div>
-          ) : (
-            <div className="flex gap-2">
-              <IconButton
-                ref={chatButton}
-                label="Отправить в чат"
-                variant="outline"
-                onClick={() => {
-                  setFeedback("");
-                  setAction("chat");
-                }}
-              >
-                <MessageSquareShare />
-              </IconButton>
-              <IconButton
-                ref={treeButton}
-                label="Создать рабочее дерево"
-                variant="outline"
-                onClick={() => {
-                  setFeedback("");
-                  setAction("worktree");
-                }}
-              >
-                <GitBranch />
-              </IconButton>
-            </div>
-          )}
-          {feedback && <Status>{feedback}</Status>}
+          <TaskSections
+            taskId={taskId}
+            projectId={projectId}
+            rows={rows}
+            columns={columns}
+            onOpen={onOpenTask}
+            onExternal={open}
+            actions={
+              <div className="grid grid-cols-1 gap-2">
+                {action ? (
+                  <div ref={formArea} tabIndex={-1} className="outline-none">
+                    {action === "chat" ? (
+                      <ChatForm {...{ projectId, task, projects }} onClose={close} />
+                    ) : (
+                      <WorktreeForm {...{ projectId, task, projects }} onClose={close} />
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex gap-2">
+                    <IconButton
+                      ref={chatButton}
+                      label="Отправить в чат"
+                      variant="outline"
+                      onClick={() => {
+                        setFeedback("");
+                        setAction("chat");
+                      }}
+                    >
+                      <MessageSquareShare />
+                    </IconButton>
+                    <IconButton
+                      ref={treeButton}
+                      label="Создать рабочее дерево"
+                      variant="outline"
+                      onClick={() => {
+                        setFeedback("");
+                        setAction("worktree");
+                      }}
+                    >
+                      <GitBranch />
+                    </IconButton>
+                  </div>
+                )}
+                {feedback && <Status>{feedback}</Status>}
+              </div>
+            }
+          />
         </div>
       )}
     </section>

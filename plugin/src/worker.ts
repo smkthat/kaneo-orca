@@ -2,11 +2,12 @@ import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
-  checkConnection, getTask, listBoard, listProjects, listTaskRelations,
+  checkConnection, getBranchPattern, getRelatedTasks, getTask, getTaskSummary, listBoard, listProjects, listTaskRelations,
   normalizeApiUrl, normalizeWebUrl, taskWebUrl
 } from './api.ts'
 import type { Config, Project, Task } from './api.ts'
 import { kaneoAvatarUrl, readAvatar } from './avatar.ts'
+import { loadActivity } from './task-activity.ts'
 import { renderMarkdown } from './task-markdown.ts'
 import { createOrcaWorktree, listWorktreeEnvironments, listWorktreeOptions, listOrcaProjects, listChatGroups, listChats, sendChat, supportsChatSend } from './chat.ts'
 import type { PanelState, ProjectLink, TaskCard, TaskRow } from './protocol.ts'
@@ -92,7 +93,7 @@ export default function activate(orca: OrcaWorkerApi) {
     return {
       ...row(task, project, config.userId), ...(assigneeImage ? { assigneeImage } : {}),
       statusName: columns.get(JSON.stringify([scope(config),project.id,task.status])) ?? task.statusName ?? task.status,
-      description: task.description ?? '', url: taskWebUrl(config.webUrl, project.workspaceId, project.id, task.id)
+      number: task.number, description: task.description ?? '', url: taskWebUrl(config.webUrl, project.workspaceId, project.id, task.id)
     }
   }
 
@@ -270,21 +271,62 @@ export default function activate(orca: OrcaWorkerApi) {
   orca.panels.handle('detail', async input => ({
     task: await card(await requireConnection(), requiredText(input?.projectId,'Проект'), input?.taskId)
   }))
-  orca.panels.handle('copyLink', async (input, { signal }) => {
-    if (process.platform !== 'darwin') throw new Error('Системное копирование недоступно.')
+  orca.panels.handle('taskSupplement', async input => {
     const config = await requireConnection()
     const project = await findProject(config, requiredText(input?.projectId, 'Проект'))
-    const url = taskWebUrl(config.webUrl, project.workspaceId, project.id, requiredText(input?.taskId, 'Задача'))
+    const taskId = requiredText(input?.taskId, 'Задача')
+    await getTaskSummary(config, project.id, taskId)
+    const knownProjects = await projects(config)
+    const workspaceProjects = new Map(knownProjects.filter(row => row.workspaceId === project.workspaceId)
+      .map(row => [row.id, row]))
+    const prefix = [scope(config), project.id]
+    const statusNames = new Map<string, string>()
+    for (const [key, name] of columns) {
+      const [connectionId, projectId, status] = JSON.parse(key) as [string, string, string]
+      if (connectionId === prefix[0] && projectId === prefix[1]) statusNames.set(status, name)
+    }
+    const [activity, references] = await Promise.all([
+      loadActivity(config, taskId, project.workspaceId, { id: config.userId, name: config.account }, statusNames)
+        .catch(() => null),
+      getRelatedTasks(config, taskId).then(rows => rows.flatMap(({ number, ...reference }) => {
+        const owner = workspaceProjects.get(reference.projectId)
+        if (!owner) return []
+        return [{ ...reference, key: number == null ? reference.taskId : owner.slug + '-' + number }]
+      })).catch(() => null),
+    ])
+    return { activity, references }
+  })
+  orca.panels.handle('branchPattern', async input => {
+    const config = await requireConnection()
+    const project = await findProject(config, requiredText(input?.projectId, 'Проект'))
+    return { pattern: await getBranchPattern(config, project.id) }
+  })
+  async function copyToClipboard(text: string, signal: AbortSignal) {
+    if (process.platform !== 'darwin') throw new Error('Системное копирование недоступно.')
     await new Promise<void>((resolve, reject) => {
       const child = execFile('/usr/bin/pbcopy', [], { signal, timeout: 5000 }, error => {
-        if (error) reject(new Error('Не удалось скопировать ссылку.'))
+        if (error) reject(new Error('Не удалось скопировать текст.'))
         else resolve()
       })
       const stdin = child.stdin!
-      stdin.on('error', () => reject(new Error('Не удалось скопировать ссылку.')))
-      stdin.end(url, 'utf8')
+      stdin.on('error', () => reject(new Error('Не удалось скопировать текст.')))
+      stdin.end(text, 'utf8')
     })
     return { copied: true as const }
+  }
+  orca.panels.handle('copyLink', async (input, { signal }) => {
+    const config = await requireConnection()
+    const project = await findProject(config, requiredText(input?.projectId, 'Проект'))
+    const url = taskWebUrl(config.webUrl, project.workspaceId, project.id, requiredText(input?.taskId, 'Задача'))
+    return copyToClipboard(url, signal)
+  })
+  orca.panels.handle('copyText', async (input, { signal }) => {
+    await requireConnection()
+    const text = input?.text
+    if (typeof text !== 'string' || !text || Buffer.byteLength(text) > 1024 * 1024) {
+      throw new Error('Не удалось скопировать текст. Допустимый размер — до 1 МБ.')
+    }
+    return copyToClipboard(text, signal)
   })
   orca.panels.handle('chats', async () => {
     await requireConnection()

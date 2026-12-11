@@ -1,3 +1,14 @@
+html,
+body,
+#root {
+  height: 100%;
+  min-height: 0;
+  overflow: clip;
+}
+html,
+body {
+  overscroll-behavior: none;
+}
 html {
   color-scheme: dark;
 }
@@ -9,13 +20,55 @@ body {
   background: var(--background);
   color: var(--foreground);
 }
+/* The task rows contain absolute screen-reader labels. Keep them inside
+   the scroll area so they cannot increase the document's scroll height. */
+.panel-scroll {
+  position: relative;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
 .task-desk {
   display: grid;
   grid-template-columns: minmax(13rem, 0.8fr) minmax(0, 1.2fr);
   grid-template-rows: minmax(0, 1fr);
 }
-.panel-back {
-  display: none;
+.task-detail {
+  container: task-detail / inline-size;
+}
+.task-markdown {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+.task-markdown pre {
+  overflow: visible;
+  white-space: pre-wrap;
+}
+.task-markdown table {
+  width: 100%;
+  table-layout: fixed;
+}
+.task-markdown :is(th, td) {
+  min-inline-size: 0;
+  padding-inline: clamp(0.125rem, 1cqi, 0.55rem);
+}
+@container task-detail (max-width: 28rem) {
+  .task-reference {
+    height: auto;
+    min-height: 2.5rem;
+  }
+  .task-reference > button {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+.task-markdown.ProseMirror {
+  white-space: normal;
 }
 .task-markdown a:not([role="link"]) {
   color: inherit;
@@ -34,8 +87,5 @@ body {
   .task-desk[data-detail-open="true"] > .task-pane,
   .task-desk[data-detail-open="false"] > section {
     display: none;
-  }
-  .panel-back {
-    display: inline-flex;
   }
 }
