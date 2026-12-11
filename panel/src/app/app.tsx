@@ -89,7 +89,14 @@ export function App() {
             <Settings
               key={revision}
               connection={connection}
-              onBack={() => setSettings(false)}
+              onBack={() => {
+                setSettings(false);
+                requestAnimationFrame(() =>
+                  document
+                    .querySelector<HTMLButtonElement>('.task-pane [aria-label="Настройки"]')
+                    ?.focus(),
+                );
+              }}
               onConnection={change}
             />
           )}
@@ -139,6 +146,10 @@ function TaskDesk({
   const [selected, setSelected] = useState("");
   const [mobileDetail, setMobileDetail] = useState(false);
   const [detailDismissed, setDetailDismissed] = useState(false);
+  const [openingLinkedTask, setOpeningLinkedTask] = useState(false);
+  const [headingFocusId, setHeadingFocusId] = useState("");
+  const openingLink = useRef("");
+  const rowTrigger = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(true);
   const [notice, setNotice] = useState("Загрузка проектов…");
   const [failed, setFailed] = useState<"projects" | { projectId: string; taskId?: string }>();
@@ -156,11 +167,18 @@ function TaskDesk({
     setSelected("");
     setMobileDetail(false);
     setDetailDismissed(false);
+    setHeadingFocusId("");
+    openingLink.current = "";
+    setOpeningLinkedTask(false);
     return ++version.current;
   }
 
   async function loadTasks(id: string, linkedTaskId?: string) {
     const current = start("Загрузка задач…");
+    if (linkedTaskId) {
+      openingLink.current = linkedTaskId;
+      setOpeningLinkedTask(true);
+    }
     try {
       if (id !== projectId) {
         const saved = await request("selectProject", { projectId: id });
@@ -178,13 +196,20 @@ function TaskDesk({
       setRows(tasks);
       setColumns(columns);
       setNotice("");
-      if (linkedTaskId) showTask(linkedTaskId, tasks);
+      if (linkedTaskId && openingLink.current === linkedTaskId) {
+        setHeadingFocusId(linkedTaskId);
+        showTask(linkedTaskId, tasks);
+      }
     } catch (error) {
       if (current !== version.current) return;
       setFailed({ projectId: id, taskId: linkedTaskId });
       setNotice(describeError(error, "Не удалось загрузить задачи."));
     } finally {
-      if (current === version.current) setBusy(false);
+      if (current === version.current) {
+        setBusy(false);
+        openingLink.current = "";
+        setOpeningLinkedTask(false);
+      }
     }
   }
 
@@ -228,7 +253,10 @@ function TaskDesk({
     setQuery("");
     setMine(false);
     if (nextProject !== projectId) void loadTasks(nextProject, id);
-    else showTask(id, rows);
+    else {
+      setHeadingFocusId(id);
+      showTask(id, rows);
+    }
   }
 
   const search = query.trim().toLocaleLowerCase();
@@ -241,7 +269,9 @@ function TaskDesk({
       )
     : rows;
   const visible = matching.filter(
-    (task) => task.bucket === scope && (includeSubtasks || !relations.length || !task.isSubtask),
+    (task) =>
+      task.bucket === scope &&
+      (filtered || includeSubtasks || !relations.length || !task.isSubtask),
   );
   const task = selected
     ? rows.find((task) => task.id === selected)
@@ -249,7 +279,7 @@ function TaskDesk({
       ? visible[0]
       : undefined;
   const taskId = detailDismissed ? "" : selected || task?.id || "";
-  const detailOpen = mobileDetail && !!taskId;
+  const detailOpen = openingLinkedTask || (mobileDetail && !!taskId);
   const message =
     notice || (filtered && !visible.length ? "По этому фильтру задач не найдено." : "");
   const retry =
@@ -303,7 +333,11 @@ function TaskDesk({
           retry={retry}
           filtered={filtered}
           selected={selected || taskId}
-          onSelect={(id) => showTask(id, rows)}
+          onSelect={(id, trigger) => {
+            rowTrigger.current = trigger ?? null;
+            setHeadingFocusId("");
+            showTask(id, rows);
+          }}
         />
         <PanelFooter appearance={appearance} account={account} />
       </div>
@@ -316,13 +350,29 @@ function TaskDesk({
         columns={columns}
         onOpenTask={openLinkedTask}
         column={task && [...columns, ...backlog].find((column) => column.id === task.status)}
+        focusHeading={Boolean(taskId && headingFocusId === taskId)}
+        openingLinkedTask={openingLinkedTask}
         mobileOpen={mobile && detailOpen}
         onBack={() => {
+          openingLink.current = "";
+          setOpeningLinkedTask(false);
           setMobileDetail(false);
           setDetailDismissed(true);
-          requestAnimationFrame(() =>
-            desk.current?.querySelector<HTMLButtonElement>('aside [aria-current="true"]')?.focus(),
-          );
+          requestAnimationFrame(() => {
+            const trigger = rowTrigger.current;
+            const source = trigger?.getClientRects().length ? trigger : null;
+            const pane = desk.current?.querySelector(".task-pane");
+            const activeRow = taskId
+              ? pane?.querySelector<HTMLButtonElement>(`[data-task-row="${CSS.escape(taskId)}"]`)
+              : null;
+            (
+              source ??
+              (activeRow?.getClientRects().length ? activeRow : null) ??
+              pane?.querySelector<HTMLButtonElement>(
+                'button[aria-label="Поиск задач"], input[type="search"]',
+              )
+            )?.focus();
+          });
         }}
       />
     </div>

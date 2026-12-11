@@ -1,6 +1,6 @@
 import { Select as SelectPrimitive } from "@base-ui/react/select";
 import { ChevronsUpDown, RefreshCw, Search, Settings2, UserRound, X } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -65,7 +65,6 @@ export function TaskToolbar({
   const project = projectsById.get(projectId);
   const [searchOpen, setSearchOpen] = useState(false);
   const searchVisible = searchOpen || query !== "";
-  const searchId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const searchButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -128,7 +127,7 @@ export function TaskToolbar({
           <Settings2 aria-hidden="true" className="size-4" />
         </IconButton>
       </div>
-      <div className="flex min-h-10 items-center gap-1 border-b border-border/80 px-2 py-1">
+      <div className="flex min-h-10 items-center gap-1 border-b border-border/80 px-2 py-1 @max-[23rem]/task-pane:flex-wrap">
         <nav aria-label="Область задач" className={segmentedGroupClass}>
           {scopes.map(({ id, label }) => (
             <button
@@ -145,76 +144,74 @@ export function TaskToolbar({
             </button>
           ))}
         </nav>
-        <span
-          className="shrink-0 text-xs tabular-nums text-muted-foreground"
-          aria-label="Задач в списке"
-        >
+        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+          <span className="sr-only">Задач в списке: </span>
           {count}
         </span>
-        <div className="ml-auto flex min-w-0 items-center gap-0.5">
-          {searchVisible ? (
-            <div className="relative w-44 min-w-0 sm:w-56">
-              <Search
-                aria-hidden="true"
-                className="pointer-events-none absolute top-1/2 left-2.5 z-10 size-3.5 -translate-y-1/2 text-muted-foreground"
-              />
-              <Input
-                id={searchId}
-                ref={inputRef}
-                autoFocus
-                type="search"
-                size="sm"
-                maxLength={256}
-                aria-label="Поиск по названию или номеру задачи"
-                placeholder="Поиск задач"
-                value={query}
-                onChange={(event) => onQuery(event.target.value)}
-                onBlur={() => setSearchOpen(false)}
-                onKeyDown={(event) => {
-                  if (event.key !== "Escape") return;
-                  event.preventDefault();
-                  event.stopPropagation();
-                  if (query) onQuery("");
-                  else {
-                    setSearchOpen(false);
-                    requestAnimationFrame(() => searchButtonRef.current?.focus());
-                  }
-                }}
-                className="[&_[data-slot=input]]:h-7 [&_[data-slot=input]]:pr-7 [&_[data-slot=input]]:pl-8 [&_[data-slot=input]]:text-[13px] [&_[data-slot=input]]:leading-7"
-              />
-              {query && (
-                <IconButton
-                  label="Очистить поиск"
-                  className="absolute top-0 right-0 size-7"
-                  onClick={() => {
-                    openSearch();
-                    onQuery("");
-                  }}
-                >
-                  <X aria-hidden="true" className="size-3.5" />
-                </IconButton>
+        <IconButton
+          label="Мои задачи"
+          className={cn("ml-auto size-7", mine && "bg-accent text-foreground")}
+          aria-pressed={mine}
+          onClick={onMine}
+        >
+          <UserRound aria-hidden="true" className="size-4" />
+        </IconButton>
+        {searchVisible ? (
+          <div className="relative w-44 min-w-0 @max-[23rem]/task-pane:basis-full">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 left-2.5 z-10 size-3.5 -translate-y-1/2 text-muted-foreground"
+            />
+            <Input
+              ref={inputRef}
+              autoFocus
+              type="search"
+              size="sm"
+              maxLength={256}
+              aria-label="Поиск по названию или номеру задачи"
+              placeholder="Поиск задач"
+              value={query}
+              onChange={(event) => onQuery(event.target.value)}
+              onBlur={() => setSearchOpen(false)}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape") return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (query) onQuery("");
+                else {
+                  setSearchOpen(false);
+                  requestAnimationFrame(() => searchButtonRef.current?.focus());
+                }
+              }}
+              className={cn(
+                "[&_[data-slot=input]]:h-7 [&_[data-slot=input]]:pl-8 [&_[data-slot=input]]:text-[13px] [&_[data-slot=input]]:leading-7",
+                query && "[&_[data-slot=input]]:pr-7",
               )}
-            </div>
-          ) : (
-            <IconButton
-              ref={searchButtonRef}
-              label="Поиск задач"
-              className="size-7"
-              aria-expanded={false}
-              onClick={openSearch}
-            >
-              <Search aria-hidden="true" className="size-4" />
-            </IconButton>
-          )}
+            />
+            {query && (
+              <IconButton
+                label="Очистить поиск"
+                className="absolute top-0 right-0 size-7"
+                onClick={() => {
+                  openSearch();
+                  onQuery("");
+                }}
+              >
+                <X aria-hidden="true" className="size-3.5" />
+              </IconButton>
+            )}
+          </div>
+        ) : (
           <IconButton
-            label="Мои задачи"
-            className={cn("size-7", mine && "bg-accent text-foreground")}
-            aria-pressed={mine}
-            onClick={onMine}
+            ref={searchButtonRef}
+            label="Поиск задач"
+            className="size-7"
+            aria-expanded={false}
+            onClick={openSearch}
           >
-            <UserRound aria-hidden="true" className="size-4" />
+            <Search aria-hidden="true" className="size-4" />
           </IconButton>
-        </div>
+        )}
       </div>
     </header>
   );

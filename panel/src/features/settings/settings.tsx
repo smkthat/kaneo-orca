@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, Plus } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,14 +29,12 @@ export function Settings({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = event.currentTarget;
-    const data = new FormData(form);
+    const data = new FormData(event.currentTarget);
     const input = {
       apiUrl: String(data.get("apiUrl") ?? "").trim(),
       webUrl: String(data.get("webUrl") ?? "").trim(),
       apiKey: String(data.get("apiKey") ?? "").trim(),
     };
-    (form.elements.namedItem("apiKey") as HTMLInputElement).value = "";
     await run(() => request("connect", input), "Проверяем подключение…", input.apiKey);
   }
 
@@ -191,6 +189,10 @@ function ProjectLinks() {
   const [retry, setRetry] = useState(0);
   const [busy, setBusy] = useState(false);
   const patternInput = useRef<HTMLInputElement>(null);
+  const editorHeading = useRef<HTMLHeadingElement>(null);
+  const editorTitleId = useId();
+  const addButton = useRef<HTMLButtonElement>(null);
+  const editorTrigger = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -226,6 +228,21 @@ function ProjectLinks() {
     return { kaneoId, orcaId: link?.orcaId ?? "", pattern: link?.pattern ?? defaultPattern };
   }
 
+  function openEditor(kaneoId: string, trigger: HTMLButtonElement) {
+    editorTrigger.current = trigger;
+    setFeedback("");
+    setEditor(draft(kaneoId));
+    requestAnimationFrame(() => editorHeading.current?.focus());
+  }
+
+  function closeEditor() {
+    setEditor(undefined);
+    requestAnimationFrame(() => {
+      const target = editorTrigger.current;
+      (target?.isConnected ? target : addButton.current)?.focus();
+    });
+  }
+
   async function save(action: () => Promise<{ links: ProjectLink[] }>) {
     if (busy) return;
     setBusy(true);
@@ -233,7 +250,7 @@ function ProjectLinks() {
     try {
       const result = await action();
       setData({ projects, orca, links: result.links });
-      setEditor(undefined);
+      closeEditor();
     } catch (error) {
       setFeedback(describeError(error, "Не удалось изменить привязку."));
     } finally {
@@ -250,13 +267,11 @@ function ProjectLinks() {
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-sm font-medium">Привязки проектов</h2>
         <IconButton
+          ref={addButton}
           label="Добавить привязку"
           className="size-7"
           disabled={!projects.length || !orca.length || busy}
-          onClick={() => {
-            setFeedback("");
-            setEditor(draft(""));
-          }}
+          onClick={(event) => openEditor("", event.currentTarget)}
         >
           <Plus className="size-4" />
         </IconButton>
@@ -276,7 +291,7 @@ function ProjectLinks() {
                 </p>
                 <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                   {!links.some((row) => row.kaneoId === project.id) && (
-                    <Badge variant="secondary" size="sm">
+                    <Badge variant="secondary" size="sm" className="px-1.5">
                       auto
                     </Badge>
                   )}
@@ -289,10 +304,7 @@ function ProjectLinks() {
                 variant="ghost"
                 disabled={busy}
                 aria-label={`Изменить привязку ${project.name}`}
-                onClick={() => {
-                  setFeedback("");
-                  setEditor(draft(project.id));
-                }}
+                onClick={(event) => openEditor(project.id, event.currentTarget)}
               >
                 Изменить
               </Button>
@@ -304,6 +316,8 @@ function ProjectLinks() {
       )}
       {editor && (
         <form
+          aria-labelledby={editorTitleId}
+          autoComplete="off"
           className="grid grid-cols-1 gap-2.5 rounded-lg border border-border/80 bg-card p-2.5"
           onSubmit={(event) => {
             event.preventDefault();
@@ -311,6 +325,9 @@ function ProjectLinks() {
               void save(() => request("saveProjectLink", editor));
           }}
         >
+          <h3 ref={editorHeading} id={editorTitleId} tabIndex={-1} className="font-medium">
+            Настроить привязку
+          </h3>
           <Picker
             size="sm"
             label="Проект Kaneo"
@@ -333,6 +350,7 @@ function ProjectLinks() {
                 size="sm"
                 className={compactInput}
                 id={id}
+                name="branchPattern"
                 value={editor.pattern}
                 required
                 maxLength={100}
@@ -347,6 +365,7 @@ function ProjectLinks() {
             <Badge
               variant="secondary"
               size="sm"
+              className="h-5 px-1.5 sm:h-5"
               render={
                 <button type="button" disabled={busy} aria-label="Вставить {id} в конец шаблона" />
               }
@@ -379,7 +398,7 @@ function ProjectLinks() {
               size="xs"
               className={compactButton}
               disabled={busy}
-              onClick={() => setEditor(undefined)}
+              onClick={closeEditor}
             >
               Отмена
             </Button>

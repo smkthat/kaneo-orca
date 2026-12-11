@@ -23,7 +23,7 @@ export function ListTaskRow({
   selected: boolean;
   isCompleted: boolean;
   reserveToggleSpace: boolean;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, trigger: HTMLButtonElement) => void;
   onToggle: (id: string) => void;
 }) {
   const { task, rowId, depth, childCount, isExpanded } = row;
@@ -41,7 +41,7 @@ export function ListTaskRow({
   return (
     <li
       className={cn(
-        "flex h-10 items-center border-b border-border/50 bg-card pl-3.5 pr-3.5 transition-colors hover:bg-accent/60",
+        "kaneo-task-row flex h-10 items-center border-b border-border/50 bg-card px-3.5 hover:bg-accent/60 motion-safe:transition-colors",
         selected && "bg-accent/60 ring-1 ring-inset ring-ring/30",
       )}
     >
@@ -49,7 +49,7 @@ export function ListTaskRow({
         <span
           aria-hidden="true"
           className="shrink-0"
-          style={{ width: `${Math.min(depth, 3) * 0.75}rem` }}
+          style={{ width: `calc(var(--task-indent, 0.75rem) * ${Math.min(depth, 3)})` }}
         />
       )}
       {reserveToggleSpace &&
@@ -58,7 +58,7 @@ export function ListTaskRow({
             type="button"
             aria-expanded={isExpanded}
             aria-label={`${isExpanded ? "Свернуть" : "Развернуть"} подзадачи ${task.key}`}
-            className="mr-0.5 flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            className="mr-0.5 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             onClick={() => onToggle(rowId)}
           >
             <ChevronRight
@@ -67,13 +67,14 @@ export function ListTaskRow({
             />
           </button>
         ) : (
-          <span aria-hidden="true" className="mr-0.5 w-5 shrink-0" />
+          <span aria-hidden="true" className="mr-0.5 w-6 shrink-0" />
         ))}
       <button
         type="button"
+        data-task-row={task.id}
         aria-current={selected || undefined}
-        onClick={() => onSelect(task.id)}
-        className="kaneo-task-row-button flex h-full min-w-0 flex-1 cursor-pointer items-center gap-3 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        onClick={(event) => onSelect(task.id, event.currentTarget)}
+        className="kaneo-task-row-button flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
       >
         <span
           className="flex size-5.5 shrink-0 items-center justify-center [&_svg]:size-3.5"
@@ -89,13 +90,16 @@ export function ListTaskRow({
           {task.key}
         </span>
         <span className="flex min-w-0 flex-1 items-center gap-2">
-          <span className="min-w-0 truncate text-sm" title={task.title}>
+          <span
+            className="kaneo-task-row-title min-w-0 truncate text-sm leading-tight"
+            title={task.title}
+          >
             {task.title}
           </span>
           {!!progress?.total && (
             <span
               title={`Выполнено ${progress.completed} из ${progress.total} подзадач`}
-              className="flex shrink-0 items-center gap-1 text-xs tabular-nums text-muted-foreground [&_svg]:size-3"
+              className="kaneo-task-progress flex shrink-0 items-center gap-1 text-xs tabular-nums text-muted-foreground [&_svg]:size-3"
             >
               <SubtaskProgressGlyph completed={progress.completed} total={progress.total} />
               {progress.completed}/{progress.total}
@@ -104,7 +108,7 @@ export function ListTaskRow({
         </span>
         {labels.length > 0 && (
           <span
-            className="kaneo-task-labels shrink-0 items-center gap-1"
+            className="kaneo-task-labels min-w-0 max-w-1/4 items-center gap-1 overflow-hidden"
             title={labels.map(({ name }) => name).join(", ")}
           >
             {labels.slice(0, 2).map((label) => (
@@ -112,10 +116,12 @@ export function ListTaskRow({
                 <TaskLabel label={label} />
               </span>
             ))}
-            {labels.length > 2 && <span className={labelClass}>+{labels.length - 2}</span>}
+            {labels.length > 2 && (
+              <span className={cn(labelClass, "shrink-0")}>+{labels.length - 2}</span>
+            )}
           </span>
         )}
-        <span className="kaneo-task-due-date w-24 shrink-0 items-center justify-end">
+        <span className="kaneo-task-due-date w-20 shrink-0 items-center justify-end">
           {dueDate && (
             <time
               dateTime={task.dueDate ?? undefined}

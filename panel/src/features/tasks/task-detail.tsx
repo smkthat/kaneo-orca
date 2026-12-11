@@ -37,6 +37,8 @@ export function TaskDetail({
   rows,
   onOpenTask,
   mobileOpen,
+  focusHeading = false,
+  openingLinkedTask = false,
   onBack,
 }: {
   taskId: string;
@@ -47,6 +49,8 @@ export function TaskDetail({
   rows: TaskRow[];
   onOpenTask: (projectId: string, taskId: string) => void;
   mobileOpen: boolean;
+  focusHeading?: boolean;
+  openingLinkedTask?: boolean;
   onBack: () => void;
 }) {
   const [task, setTask] = useState<TaskCard>();
@@ -57,12 +61,21 @@ export function TaskDetail({
   const [headerFeedback, setHeaderFeedback] = useState("");
   const formArea = useRef<HTMLDivElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const chatButton = useRef<HTMLButtonElement>(null);
   const treeButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (mobileOpen) backButton.current?.focus({ preventScroll: true });
-  }, [mobileOpen]);
+    if (mobileOpen && !focusHeading && !openingLinkedTask) {
+      backButton.current?.focus({ preventScroll: true });
+    }
+  }, [mobileOpen, focusHeading, openingLinkedTask]);
+
+  useEffect(() => {
+    if (focusHeading && !openingLinkedTask && task?.id === taskId) {
+      heading.current?.focus();
+    }
+  }, [focusHeading, openingLinkedTask, task?.id, taskId]);
 
   useEffect(() => {
     if (!taskId) return;
@@ -123,7 +136,7 @@ export function TaskDetail({
   return (
     <section aria-label="Карточка задачи" className="task-detail panel-scroll min-w-0">
       <TaskHeader
-        task={task}
+        task={openingLinkedTask ? undefined : task}
         project={project}
         rows={rows}
         backRef={backButton}
@@ -133,24 +146,30 @@ export function TaskDetail({
         onFeedback={setHeaderFeedback}
         feedback={headerFeedback}
       />
-      {!task ? (
+      {openingLinkedTask || !task ? (
         <div className="p-3">
           <Status
             retry={
-              error
+              !openingLinkedTask && error
                 ? () => {
                     setError("");
-                    setAttempt(attempt + 1);
+                    setAttempt((value) => value + 1);
                   }
                 : undefined
             }
           >
-            {error || (taskId ? "Загрузка задачи…" : "Выберите задачу в списке.")}
+            {openingLinkedTask
+              ? "Открываем связанную задачу…"
+              : error || (taskId ? "Загрузка задачи…" : "Выберите задачу в списке.")}
           </Status>
         </div>
       ) : (
         <div className="min-w-0 px-[clamp(0.75rem,4cqi,2.25rem)] pt-5 pb-10 lg:pt-7">
-          <h2 className="break-words pb-4 font-heading font-semibold text-2xl text-foreground leading-[1.25] tracking-[-0.02em]">
+          <h2
+            ref={heading}
+            tabIndex={-1}
+            className="scroll-mt-12 break-words pb-4 font-heading font-semibold text-2xl text-foreground leading-[1.25] tracking-[-0.02em]"
+          >
             {task.title}
           </h2>
           <div className="flex flex-wrap items-center gap-1.5 pb-5">

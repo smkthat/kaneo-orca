@@ -23,7 +23,7 @@ export function TaskList({
   groups: TaskColumn[];
   relations: TaskRelation[];
   selected: string;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, trigger: HTMLButtonElement) => void;
   message: string;
   retry?: () => void;
   filtered: boolean;

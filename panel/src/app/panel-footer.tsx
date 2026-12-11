@@ -70,7 +70,7 @@ export function PanelFooter({
       {appearance.error && (
         <p
           role="status"
-          className="absolute right-2 bottom-full z-10 mb-1 max-w-[calc(100%-1rem)] rounded-md border bg-popover px-2 py-1 text-destructive"
+          className="absolute right-2 bottom-full z-10 mb-1 max-w-[calc(100%-1rem)] rounded-md border bg-popover px-2 py-1 text-destructive [overflow-wrap:anywhere]"
         >
           {appearance.error}
         </p>

@@ -45,7 +45,9 @@ export function WorktreeForm({ projectId, projects, task, onClose }: TaskActionP
   const [setup, setSetup] = useState<CreateWorktreeOptions["setup"]>("skip");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("Загружаем окружения Orca…");
-  const [attempt, setAttempt] = useState(0);
+  const [loadError, setLoadError] = useState<"environments" | "options">();
+  const [environmentAttempt, setEnvironmentAttempt] = useState(0);
+  const [optionsAttempt, setOptionsAttempt] = useState(0);
   const agentChoices = useId();
   const includeTaskId = useId();
 
@@ -61,12 +63,14 @@ export function WorktreeForm({ projectId, projects, task, onClose }: TaskActionP
         );
       })
       .catch((error) => {
-        if (active) setFeedback(describeError(error, "Не удалось получить окружения Orca."));
+        if (!active) return;
+        setLoadError("environments");
+        setFeedback(describeError(error, "Не удалось получить окружения Orca."));
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [environmentAttempt]);
 
   useEffect(() => {
     if (!environment) return;
@@ -78,13 +82,25 @@ export function WorktreeForm({ projectId, projects, task, onClose }: TaskActionP
         setFeedback(data.targets.length ? "" : "В этом окружении нет готовых Git-проектов.");
       })
       .catch((error) => {
-        if (active)
-          setFeedback(describeError(error, "Не удалось получить проекты для этого окружения."));
+        if (!active) return;
+        setLoadError("options");
+        setFeedback(describeError(error, "Не удалось получить проекты для этого окружения."));
       });
     return () => {
       active = false;
     };
-  }, [environment, attempt]);
+  }, [environment, optionsAttempt]);
+
+  function retryLoad() {
+    setLoadError(undefined);
+    if (loadError === "environments") {
+      setFeedback("Загружаем окружения Orca…");
+      setEnvironmentAttempt((value) => value + 1);
+    } else {
+      setFeedback("Загружаем проекты Orca…");
+      setOptionsAttempt((value) => value + 1);
+    }
+  }
 
   const repoChoices = [
     ...new Map(
@@ -135,10 +151,10 @@ export function WorktreeForm({ projectId, projects, task, onClose }: TaskActionP
         parent: selectedParent,
         setup,
         agent,
-        surface,
-        model,
-        effort,
-        prompt,
+        surface: startsAgent ? surface : "",
+        model: startsAgent ? model : "",
+        effort: startsAgent ? effort : "",
+        prompt: startsAgent ? prompt : "",
         activate: true,
         includeTask: startsAgent && includeTask,
       });
@@ -166,12 +182,13 @@ export function WorktreeForm({ projectId, projects, task, onClose }: TaskActionP
             setHost("");
             setParent("");
             setOptions(undefined);
+            setLoadError(undefined);
             setFeedback("Загружаем проекты Orca…");
             setEnvironment(next);
           }}
         />
       )}
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 @min-[26rem]/task-detail:grid-cols-2">
         <Picker
           label="Проект"
           options={repoChoices}
@@ -264,7 +281,7 @@ export function WorktreeForm({ projectId, projects, task, onClose }: TaskActionP
             disabled={busy}
             onChange={(value) => setSurface(value === "chat" || value === "terminal" ? value : "")}
           />
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 @min-[26rem]/task-detail:grid-cols-2">
             <Field label="ID модели">
               {(id) => (
                 <Input
@@ -360,22 +377,9 @@ export function WorktreeForm({ projectId, projects, task, onClose }: TaskActionP
           </div>
         </CollapsiblePanel>
       </Collapsible>
-      {feedback && (
-        <Status
-          retry={
-            !options && environment && !feedback.startsWith("Загружаем")
-              ? () => {
-                  setFeedback("Загружаем проекты Orca…");
-                  setAttempt(attempt + 1);
-                }
-              : undefined
-          }
-        >
-          {feedback}
-        </Status>
-      )}
+      {feedback && <Status retry={loadError ? retryLoad : undefined}>{feedback}</Status>}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" disabled={busy || !selectedHost || !name.trim()}>
+        <Button type="submit" loading={busy} disabled={!selectedHost || !name.trim()}>
           {startsAgent ? "Создать и запустить" : "Создать"}
         </Button>
         <Button type="button" variant="outline" disabled={busy} onClick={() => onClose()}>

@@ -34,7 +34,11 @@ body {
   grid-template-columns: minmax(13rem, 0.8fr) minmax(0, 1.2fr);
   grid-template-rows: minmax(0, 1fr);
 }
+.task-pane {
+  container: task-pane / inline-size;
+}
 .task-detail {
+  scroll-padding-block-start: 3rem;
   container: task-detail / inline-size;
 }
 .task-markdown {
@@ -67,6 +71,23 @@ body {
     overflow-wrap: anywhere;
   }
 }
+@container task-detail (max-width: 22rem) {
+  .task-reference-tagged {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    gap: 0.25rem 0.5rem;
+    padding-block: 0.375rem;
+  }
+  .task-reference-tagged > :nth-child(4) {
+    grid-column: 3;
+    grid-row: 2;
+    justify-self: start;
+  }
+  .task-reference-tagged > :last-child {
+    grid-column: 4;
+    grid-row: 1;
+  }
+}
 .task-markdown.ProseMirror {
   white-space: normal;
 }
@@ -76,6 +97,10 @@ body {
 }
 .task-markdown a[role="link"] {
   cursor: pointer;
+}
+.task-markdown a[role="link"]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 @media (max-width: 740px) {
   .task-desk {

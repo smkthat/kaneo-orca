@@ -32,10 +32,10 @@ const mac = /Mac|iPhone|iPad/i.test(navigator.platform);
 const mod = mac ? "⌘" : "Ctrl";
 
 const shortcuts = [
-  { id: "id", label: "Скопировать номер задачи", icon: Hash, code: "Period", caps: [mod, "."] },
+  { id: "id", label: "Копировать номер", icon: Hash, code: "Period", caps: [mod, "."] },
   {
     id: "title",
-    label: "Скопировать название",
+    label: "Копировать название",
     icon: Copy,
     code: "Quote",
     shift: true,
@@ -43,7 +43,7 @@ const shortcuts = [
   },
   {
     id: "markdown",
-    label: "Скопировать как Markdown",
+    label: "Копировать Markdown",
     icon: FileText,
     code: "KeyC",
     alt: true,
@@ -142,7 +142,10 @@ export function TaskHeader({
         event.isComposing ||
         event.repeat ||
         !(mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) ||
+        copying ||
+        !project ||
         !header.current?.getClientRects().length ||
+        !(event.target instanceof Node && header.current.parentElement?.contains(event.target)) ||
         (event.target instanceof Element &&
           event.target.closest("input, textarea, select, [contenteditable=true]"))
       )
@@ -220,7 +223,7 @@ export function TaskHeader({
                     key={row.id}
                     disabled={row.id === task.id}
                     onClick={() => onSelect(row.id)}
-                    className="h-8"
+                    className="h-7 min-h-7 text-[13px] sm:min-h-7 sm:text-[13px]"
                   >
                     <span className="min-w-0 truncate">
                       <span className="mr-2 font-mono text-xs text-muted-foreground">
@@ -281,15 +284,25 @@ export function TaskHeader({
             >
               <Ellipsis />
             </MenuTrigger>
-            <MenuPopup align="end" className="min-w-56 max-w-[calc(100vw-16px)]">
+            <MenuPopup align="end" className="w-64 max-w-[calc(100vw-12px)]">
               {shortcuts.slice(0, 3).map(({ id, label, icon: Icon, caps }) => (
-                <MenuItem key={id} disabled={copying} onClick={() => copy(id)}>
-                  <Icon />
-                  {label}
+                <MenuItem
+                  key={id}
+                  disabled={copying}
+                  onClick={() => copy(id)}
+                  className="min-h-7 gap-1.5 px-2 py-1 text-[13px] leading-4 sm:min-h-7 sm:text-[13px]"
+                >
+                  <Icon aria-hidden className="size-3.5" />
+                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{label}</span>
                   <MenuShortcut>
                     <span className="inline-flex items-center gap-0.5" aria-hidden>
                       {caps.map((cap) => (
-                        <Kbd key={cap} size="sm" tone="muted">
+                        <Kbd
+                          key={cap}
+                          size="sm"
+                          tone="muted"
+                          className="h-4 min-w-4 px-0.5 text-[10px]"
+                        >
                           {cap}
                         </Kbd>
                       ))}

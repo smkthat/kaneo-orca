@@ -19,12 +19,33 @@
   }
 }
 
+@container (width < 24rem) {
+  .kaneo-task-row-title {
+    display: -webkit-box;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+}
+
 @container (max-width: 20rem) {
+  .kaneo-task-row {
+    --task-indent: 0.5rem;
+    padding-inline: 0.625rem;
+  }
+
   .kaneo-task-row-button {
     gap: 0.375rem;
   }
 
   .kaneo-task-row-key {
-    width: 3rem;
+    width: 2.75rem;
+  }
+}
+
+@container (max-width: 16rem) {
+  .kaneo-task-progress {
+    display: none;
   }
 }

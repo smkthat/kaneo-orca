@@ -63,7 +63,7 @@ export function Picker({
       value={option.id}
       className={size === "sm" ? "min-h-7 text-xs sm:min-h-7 sm:text-xs" : undefined}
     >
-      {option.label}
+      <span className="min-w-0 [overflow-wrap:anywhere]">{option.label}</span>
     </SelectItem>
   );
   return (
@@ -90,7 +90,11 @@ export function Picker({
           {groups
             ? groups.map((group) => (
                 <SelectGroup key={group.id}>
-                  <SelectGroupLabel>{group.label}</SelectGroupLabel>
+                  <SelectGroupLabel>
+                    <span className="block whitespace-normal [overflow-wrap:anywhere]">
+                      {group.label}
+                    </span>
+                  </SelectGroupLabel>
                   {group.items.map(renderItem)}
                 </SelectGroup>
               ))
@@ -128,7 +132,10 @@ export function IconButton({ label, children, ...props }: ButtonProps & { label:
 
 export function Status({ children, retry }: { children?: ReactNode; retry?: () => void }) {
   return (
-    <div role="status" className="grid justify-items-start gap-2 text-sm text-muted-foreground">
+    <div
+      role="status"
+      className="grid min-w-0 grid-cols-1 justify-items-start gap-2 text-sm text-muted-foreground [overflow-wrap:anywhere]"
+    >
       {children}
       {retry && (
         <Button variant="outline" size="sm" onClick={retry}>

@@ -17,10 +17,10 @@ import { TaskMarkdown } from "./task-markdown";
 import { columnIcon, TaskAssignee } from "./task-properties";
 
 const kinds = {
-  parent: { label: "Родительская", order: 0 },
-  blocked_by: { label: "Заблокирована", order: 1 },
-  blocks: { label: "Блокирует", order: 2 },
-  related: { label: "Связана", order: 3 },
+  parent: { label: "Родитель", title: "Родительская задача", order: 0 },
+  blocked_by: { label: "Блокер", title: "Связанная задача блокирует текущую", order: 1 },
+  blocks: { label: "Блокирует", title: "Текущая задача блокирует связанную", order: 2 },
+  related: { label: "Связана", title: "Связанная задача", order: 3 },
 } as const;
 const timestamp = new Intl.DateTimeFormat("ru", { dateStyle: "medium", timeStyle: "short" });
 
@@ -94,16 +94,21 @@ export function TaskSections({
   onExternal: (url: string) => void;
   actions?: ReactNode;
 }) {
-  const [data, setData] = useState<TaskSupplement>();
+  const [loaded, setLoaded] = useState<{ attempt: number; data: TaskSupplement }>();
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
     request("taskSupplement", { taskId, projectId })
+      .catch((): TaskSupplement => ({ references: null, activity: null }))
       .then((result) => {
-        if (active) setData(result);
-      })
-      .catch(() => {
-        if (active) setData({ references: null, activity: null });
+        if (!active) return;
+        setLoaded((previous) => ({
+          attempt,
+          data: {
+            references: result.references ?? previous?.data.references ?? null,
+            activity: result.activity ?? previous?.data.activity ?? null,
+          },
+        }));
       });
     return () => {
       active = false;
@@ -111,10 +116,11 @@ export function TaskSections({
   }, [taskId, projectId, attempt]);
 
   function retry() {
-    setData(undefined);
     setAttempt((value) => value + 1);
   }
 
+  const data = loaded?.data;
+  const pending = loaded?.attempt !== attempt;
   const references = data?.references ?? [];
   const children = references
     .filter((reference) => reference.kind === "child")
@@ -154,7 +160,11 @@ export function TaskSections({
         done={reference.completed}
         tag={tag}
         onOpen={() => onOpen(reference.projectId, reference.taskId)}
-        className="task-reference max-sm:[&>span:nth-child(2)]:inline"
+        className={
+          tag
+            ? "task-reference task-reference-tagged max-sm:[&>span:nth-child(2)]:inline"
+            : "task-reference max-sm:[&>span:nth-child(2)]:inline"
+        }
         status={
           <span className="flex shrink-0 items-center" aria-label={status.name} title={status.name}>
             {columnIcon(status)}
@@ -184,10 +194,10 @@ export function TaskSections({
             )
           }
         />
-        {data?.references === null ? (
-          <Status retry={retry}>Не удалось загрузить связи.</Status>
-        ) : !data ? (
-          <Status>Загрузка связей…</Status>
+        {!data?.references ? (
+          <p className="px-2 py-1 text-xs text-muted-foreground">
+            {pending ? "Загрузка подзадач…" : "Подзадачи недоступны."}
+          </p>
         ) : children.length ? (
           children.map((reference) => render(reference))
         ) : (
@@ -196,17 +206,20 @@ export function TaskSections({
       </section>
       <section aria-label="Связи">
         <SectionHeader title="Связи" />
-        {data?.references === null ? (
-          <p className="px-2 py-1 text-xs text-muted-foreground">Связи недоступны.</p>
-        ) : data && !related.length ? (
+        {!data?.references ? (
+          <Status retry={pending ? undefined : retry}>
+            {pending ? "Загрузка связей…" : "Не удалось загрузить связи."}
+          </Status>
+        ) : !related.length ? (
           <p className="px-2 py-1 text-xs text-muted-foreground">Нет связанных задач.</p>
         ) : (
-          related.map(({ reference, label }) =>
+          related.map(({ reference, label, title }) =>
             render(
               reference,
               <Badge
                 variant={reference.kind === "blocked_by" ? "error" : "secondary"}
-                className="max-sm:max-w-21 max-sm:truncate"
+                title={title}
+                className="h-5 min-w-0 rounded px-1.5 text-[11px] sm:h-5 sm:text-[11px]"
                 size="sm"
               >
                 {label}
@@ -218,10 +231,10 @@ export function TaskSections({
       {actions}
       <section aria-label="Активность" className="border-t border-border/80 pt-4">
         <SectionHeader title="Активность" />
-        {data?.activity === null ? (
-          <Status retry={retry}>Не удалось загрузить активность.</Status>
-        ) : !data ? (
-          <Status>Загрузка комментариев и событий…</Status>
+        {!data?.activity ? (
+          <Status retry={pending ? undefined : retry}>
+            {pending ? "Загрузка комментариев и событий…" : "Не удалось загрузить активность."}
+          </Status>
         ) : !data.activity.length ? (
           <p className="px-2 py-1 text-xs text-muted-foreground">
             Комментариев и событий пока нет.
