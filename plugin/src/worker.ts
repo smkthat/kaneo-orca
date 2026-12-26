@@ -7,6 +7,7 @@ import {
 } from './api.ts'
 import type { Config, Project } from './api.ts'
 import { readAvatar } from './avatar.ts'
+import { registerTaskWorkflow } from './task-workflow.ts'
 import { createTaskReader, taskKey } from './task-reader.ts'
 import { loadActivity } from './task-activity.ts'
 import { OutcomeUnknown } from './orca-receipts.ts'
@@ -15,7 +16,7 @@ import { taskMessage } from './task-message.ts'
 import { linkedTrees, rememberTree, treeKey } from './tree-links.ts'
 import { createBoardPages } from './board-pages.ts'
 import * as hostCli from './chat.ts'
-import type { MessageContext, PanelState, ProjectLink } from './protocol.ts'
+import type { MessageContext, PanelState } from './protocol.ts'
 
 type Connection = Config & { connectionId: string; userId: string; account: string; projectId: string }
 const secretName = 'connection-v1'
@@ -47,7 +48,7 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
     createOrcaWorktree, listWorktreeEnvironments, listWorktreeOptions, listOrcaProjects,
     listChatGroups, sendChat, supportsChatSend,
   } = cli
-  let catalog: { connection: string; projects: Project[] } | null = null
+  let catalog: { connection: string; projects: Project[]; warning?: string } | null = null
   const boardPages = createBoardPages()
   const taskReader = createTaskReader()
   let sequence = Promise.resolve()
@@ -69,11 +70,16 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
   function scope(config: Connection) { return config.connectionId }
   async function projects(config: Connection, refresh = false, warn?: (message: string) => void, signal?: AbortSignal) {
     const key = scope(config)
-    if (!refresh && catalog?.connection === key) return catalog.projects
+    if (!refresh && catalog?.connection === key) {
+      if (catalog.warning) warn?.(catalog.warning)
+      return catalog.projects
+    }
     const active = taskReader.readSignal(signal)
-    const result = await listProjects(config, warn, active)
+    let warning = ''
+    const result = await listProjects(config, message => { warning = message }, active)
     active.throwIfAborted()
-    catalog = {connection: key, projects: result}
+    catalog = { connection: key, projects: result, warning }
+    if (warning) warn?.(warning)
     return result
   }
   async function findProject(config: Connection, id: string, signal?: AbortSignal) {
@@ -107,16 +113,9 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
     return { key, url }
   }
 
-  async function projectLinks(config: Connection): Promise<ProjectLink[]> {
-    const saved = await orca.secrets.get('project-links-' + accountScope(config))
-    const links: ProjectLink[] = saved ? JSON.parse(saved) : []
-    return links.map(link => ({ ...link, pattern: link.pattern.replace('<id>', '{id}') }))
-  }
-
-  async function saveLinks(config: Connection, links: ProjectLink[]) {
-    await orca.secrets.set('project-links-' + accountScope(config), JSON.stringify(links))
-    return { links }
-  }
+  const workflow = registerTaskWorkflow<Connection>(orca, cli, {
+    connection: requireConnection, account: accountScope, serialize: change, projects, signal: taskReader.readSignal,
+  })
 
   orca.panels.handle('orcaProjects', async () => {
     await requireConnection()
@@ -131,27 +130,9 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
       }
     }
     if (!available.some(result => result.status === 'fulfilled')) throw new Error('Не удалось получить проекты Orca.')
-    return { projects: [...projectsById.values()].sort((a, b) => a.label.localeCompare(b.label)) }
+    return { ...(available.some(row => row.status === 'rejected') ? { warning: 'Доступны не все проекты Orca.' } : {}),
+      projects: [...projectsById.values()].sort((a, b) => a.label.localeCompare(b.label)) }
   })
-  orca.panels.handle('projectLinks', async () => ({ links: await projectLinks(await requireConnection()) }))
-  orca.panels.handle('saveProjectLink', input => change(async () => {
-    const config = await requireConnection()
-    const kaneoId = requiredText(input?.kaneoId, 'Проект Kaneo')
-    const orcaId = requiredText(input?.orcaId, 'Проект Orca')
-    const pattern = requiredText(input?.pattern, 'Шаблон ветки').replace('<id>', '{id}')
-    const parts = pattern.split('{id}')
-    if (orcaId.length > 2000 || pattern.length > 100 || parts.length !== 2 || !validRef(parts.join('infra-2'))) {
-      throw new Error('Укажите шаблон Git-ветки с одним {id}, например task/{id}.')
-    }
-    await findProject(config, kaneoId)
-    const links = (await projectLinks(config)).filter(link => link.kaneoId !== kaneoId)
-    return saveLinks(config, [...links, { kaneoId, orcaId, pattern }])
-  }))
-  orca.panels.handle('removeProjectLink', input => change(async () => {
-    const config = await requireConnection()
-    const kaneoId = requiredText(input?.kaneoId, 'Проект Kaneo')
-    return saveLinks(config, (await projectLinks(config)).filter(link => link.kaneoId !== kaneoId))
-  }))
 
   const pendingWorktrees = new Set<string>()
   const pendingChats = new Set<string>()
@@ -332,7 +313,7 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
   orca.panels.handle('branchPattern', async input => {
     const config = await requireConnection()
     const project = await findProject(config, requiredText(input?.projectId, 'Проект'))
-    const manual = (await projectLinks(config)).find(link => link.kaneoId === project.id)?.pattern
+    const manual = (await workflow.linksFor(config)).links.find(link => link.kaneoId === project.id)?.pattern
     return manual ? { pattern: '', manual } : { pattern: await getBranchPattern(config, project.id) }
   })
   async function copyToClipboard(text: string, signal: AbortSignal) {

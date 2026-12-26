@@ -1,5 +1,5 @@
 // Run in a fresh tab before the panel starts, without a live Orca or Kaneo.
-export function installOrca({ partial = false, rows } = {}) {
+export function installOrca({ partial = false, rows, workspace = false, pin = "", theme = "dark" } = {}) {
   const project = {
     id: "p",
     name: "Сервис",
@@ -32,7 +32,21 @@ export function installOrca({ partial = false, rows } = {}) {
   const repo = { id: "repo", label: "Сервис" };
   const other = { id: "other", label: "Чужой проект" };
   const chats = [{ id: "chat", label: "Ведение проекта" }];
+  const alternate = { ...project, id: "q", name: "Планирование", slug: "PLAN" };
+  const handlers = new Map();
+  const preferences = { mode: "ask", overrides: {}, pin, dismissed: [], revision: "0" };
+  let epoch = 0;
+  let match = { kind: "none" };
+  let revision = 0;
   const fixture = {
+    manual: [],
+    loaded: [],
+    conflict() { revision++; },
+    preferences,
+    focus(kind) {
+      match = kind === "none" ? { kind } : { kind, kaneoId: "q", orcaId: "plan" };
+      handlers.get("workflow.changed")?.({ focusEpoch: ++epoch });
+    },
     sent: [],
     trees: [],
     copied: "",
@@ -50,9 +64,9 @@ export function installOrca({ partial = false, rows } = {}) {
   });
   const subscribe = () => ({ dispose() {} });
   window.orca = {
-    storage: { get: async () => null, onDidChange: subscribe },
+    storage: { get: async () => theme, onDidChange: subscribe },
     plugin: {
-      on: subscribe,
+      on(name, fn) { handlers.set(name, fn); return { dispose() { handlers.delete(name); } }; },
       async request(name, input, options) {
         switch (name) {
           case "state":
@@ -63,9 +77,41 @@ export function installOrca({ partial = false, rows } = {}) {
               webUrl: "https://demo.invalid",
               projectId: project.id,
             };
+          case "workflowPreferences":
+            return structuredClone(preferences);
+          case "updateWorkflow": {
+            if (input.revision !== preferences.revision) throw new Error("Conflict");
+            const change = input.change;
+            if (change.kind === "pin") preferences.pin = change.projectId;
+            if (change.kind === "mode") preferences.mode = change.mode;
+            if (change.kind === "override") {
+              if (change.mode === "inherit") delete preferences.overrides[change.projectId];
+              else preferences.overrides[change.projectId] = change.mode;
+            }
+            if (change.kind === "reset") preferences.dismissed = [];
+            preferences.revision = String(Number(preferences.revision) + 1);
+            handlers.get("workflow.changed")?.({ focusEpoch: epoch });
+            return structuredClone(preferences);
+          }
+          case "workspaceContext":
+            return { match, focusEpoch: epoch, revision: String(epoch), complete: true, tree: null };
+          case "workspaceChoice":
+            if (input.action === "hide") preferences.dismissed = [{ kaneoId: "q", orcaId: "plan" }];
+            fixture.focus(input.action === "confirm" ? "confirmed" : "none");
+            return { links: link ? [link] : [], revision: String(++revision) };
+          case "selectProject":
+            fixture.manual.push(input.projectId);
+            return { projectId: input.projectId };
           case "projects":
-            return { projects: [project], warning: partial ? "Неполный список проектов" : "" };
+            return { projects: workspace ? [project, alternate] : [project], warning: partial ? "Неполный список проектов" : "" };
           case "tasks":
+            fixture.loaded.push(input.projectId);
+            if (fixture.pause && input.projectId === "q") {
+              await new Promise((resolve) => {
+                fixture.resume = resolve;
+                options.signal.addEventListener("abort", () => { fixture.aborted = true; });
+              });
+            }
             return { tasks, columns, includeSubtasks: true };
           case "taskRelations":
             return { relations: [] };
@@ -94,12 +140,17 @@ export function installOrca({ partial = false, rows } = {}) {
                 })),
             };
           case "projectLinks":
-            return { links: link ? [link] : [] };
+            return { links: link ? [link] : [], revision: String(revision) };
           case "orcaProjects":
             return { projects: [repo, other] };
           case "saveProjectLink":
+            if (input.revision !== String(revision)) throw new Error("Conflict");
             link = input;
-            return { links: [link] };
+            return { links: [link], revision: String(++revision) };
+          case "removeProjectLink":
+            if (input.revision !== String(revision)) throw new Error("Conflict");
+            link = null;
+            return { links: [], revision: String(++revision) };
           case "branchPattern":
             return { pattern: "kaneo/{number}", manual: link?.pattern };
           case "chats":

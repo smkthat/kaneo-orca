@@ -309,14 +309,15 @@ test('одно нажатие в другом экземпляре формы н
   }
 })
 
-test('ручной шаблон исключает лишние запросы к интеграциям, удаление восстанавливает шаблон Kaneo', async () => {
+test('a manual pattern skips the integration query until the link is removed', async () => {
   const { worker, routes, close } = await fixture()
   try {
     await worker.request('connect', config)
-    await worker.request('saveProjectLink', { kaneoId: 'p', orcaId: 'repo', pattern: 'feature/{id}' })
+    const { revision } = await worker.request('projectLinks')
+    const saved = await worker.request('saveProjectLink', { kaneoId: 'p', orcaId: 'repo', pattern: 'feature/{id}', revision })
     assert.deepEqual(await worker.request('branchPattern', selection), { pattern: '', manual: 'feature/{id}' })
     assert.equal(routes.some(path => path.includes('-integration')), false)
-    await worker.request('removeProjectLink', { kaneoId: 'p' })
+    await worker.request('removeProjectLink', { kaneoId: 'p', revision: saved.revision })
     assert.deepEqual(await worker.request('branchPattern', selection), { pattern: 'gh/{number}' })
   } finally { await close() }
 })

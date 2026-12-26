@@ -1,5 +1,5 @@
 import { CalendarDays, GitBranch, MessageSquareShare, Tag } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { propertyChipClass } from "@/components/custom-fields/property-chip-class";
 import { cn } from "@/lib/cn";
 import type { TaskCard, TaskColumn, TaskRow } from "../../../../plugin/src/protocol";
@@ -38,6 +38,7 @@ export function TaskDetail({
   catalog,
   columns,
   rows,
+  onEditing,
   onOpenTask,
   onLoaded,
   mobileOpen,
@@ -51,6 +52,7 @@ export function TaskDetail({
   catalog: ProjectCatalog;
   columns: TaskColumn[];
   rows: TaskRow[];
+  onEditing: (active: boolean) => void;
   onOpenTask: (projectId: string, taskId: string) => void;
   onLoaded: (task: TaskCard) => void;
   mobileOpen: boolean;
@@ -62,6 +64,10 @@ export function TaskDetail({
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [action, setAction] = useState<"chat" | "worktree">();
+  useLayoutEffect(() => {
+    onEditing(!!action);
+    return () => onEditing(false);
+  }, [action, onEditing]);
   const {
     pendingMessage,
     busy: creatingTree,

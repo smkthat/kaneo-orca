@@ -2,9 +2,9 @@
 title: "Kaneo for Orca changelog"
 description: "User-visible changes to the Kaneo plugin for Orca."
 status: active
-version: "1.3.3"
-date: "2026-12-26"
-reason: "Document the task toolbar button order and how labels use available row space."
+version: "1.4.0"
+date: "2026-12-27"
+reason: "Describe confirmed project links, local worktree navigation and renewed consent."
 tags: [orca, kaneo, reference]
 ---
 
@@ -27,6 +27,11 @@ authors. Link the release heading to a tag comparison when tags exist.
 
 ### Features
 
+- [Follow a verified local Git worktree](README.md#switch-projects-with-orca)
+  or pin the current Kaneo project. Choose when to switch for your account
+  or for one project. Confirm suggested links before using them in chat
+  and worktree forms. Branch patterns are optional. After updating,
+  [approve the new workspace permission](README.md#install-or-update).
 - Preview the task key, link, optional quote and instruction before sending.
   Drafts survive switching between task cards.
 - See worktrees created from a task and check whether they are still available.

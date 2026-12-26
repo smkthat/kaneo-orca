@@ -60,6 +60,23 @@ export type TaskSupplement = {
 }
 export type ProjectRef = { id: string; name: string; slug: string; icon?: string | null; workspaceId: string; workspaceName: string }
 export type ProjectLink = { kaneoId: string; orcaId: string; pattern: string }
+export type ProjectPair = Pick<ProjectLink, 'kaneoId' | 'orcaId'>
+export type LinkCatalog = { links: ProjectLink[]; revision: string }
+export type FollowMode = 'ask' | 'follow' | 'stay'
+export type WorkflowPreferences = {
+  mode: FollowMode; overrides: Record<string, FollowMode>; pin: string; dismissed: ProjectPair[]; revision: string
+}
+export type WorkflowChange =
+  | { kind: 'mode'; mode: FollowMode }
+  | { kind: 'override'; projectId: string; mode: FollowMode | 'inherit' }
+  | { kind: 'pin'; projectId: string }
+  | ({ kind: 'reset' } & ProjectPair)
+export type TreeRef = { environment: string; hostId: string; projectId: string; id: string }
+export type ProjectMatch = { kind: 'none' | 'ambiguous' } | ({ kind: 'confirmed' | 'proposal' } & ProjectPair)
+export type FocusSnapshot = {
+  revision: string; focusEpoch: number; tree: TreeRef | null; complete: boolean; match: ProjectMatch
+}
+export type WorkspaceChoice = ProjectPair & { revision: string; action: 'confirm' | 'dismiss' | 'hide' }
 type Selection = { projectId: string }
 type TaskSelection = Selection & { taskId: string }
 export type MessageContext = { expectedKey: string; expectedUrl: string; excerpt: string }
@@ -69,11 +86,18 @@ export type LinkedTree = {
 }
 
 declare module 'orca' {
+  interface PluginPanelEvents {
+    'workflow.changed': { focusEpoch: number }
+  }
   interface PluginRequests {
-    orcaProjects: { output: { projects: { id: string; label: string }[] } }
-    projectLinks: { output: { links: ProjectLink[] } }
-    saveProjectLink: { input: ProjectLink; output: { links: ProjectLink[] } }
-    removeProjectLink: { input: { kaneoId: string }; output: { links: ProjectLink[] } }
+    workspaceContext: { output: FocusSnapshot }
+    workspaceChoice: { input: WorkspaceChoice; output: LinkCatalog }
+    workflowPreferences: { output: WorkflowPreferences }
+    updateWorkflow: { input: { revision: string; change: WorkflowChange }; output: WorkflowPreferences }
+    orcaProjects: { output: { projects: { id: string; label: string }[]; warning?: string } }
+    projectLinks: { output: LinkCatalog }
+    saveProjectLink: { input: ProjectLink & { revision: string }; output: LinkCatalog }
+    removeProjectLink: { input: { kaneoId: string; revision: string }; output: LinkCatalog }
     worktreeEnvironments: { output: { environments: { id: string; label: string }[] } }
     worktreeOptions: {
       input: { environment: string };
