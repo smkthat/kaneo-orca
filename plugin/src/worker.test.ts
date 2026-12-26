@@ -1,6 +1,43 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker.ts'
 
+test('disconnect cancels a pending project lookup before the board request', async () => {
+  const worker = await mountWorker(main, { host: mockHost() })
+  const originalFetch = globalThis.fetch
+  const config = { apiUrl: 'https://api.invalid', webUrl: 'https://web.invalid', apiKey: 'fixture-only' }
+  let started!: () => void
+  let resume!: () => void
+  const lookup = new Promise<void>(resolve => { started = resolve })
+  const pending = new Promise<void>(resolve => { resume = resolve })
+  const paths: string[] = []
+  try {
+    globalThis.fetch = async input => {
+      const path = new URL(String(input)).pathname
+      paths.push(path)
+      if (path === '/api/auth/get-session') return Response.json({ user: { id: 'me', name: 'Demo' } })
+      if (path === '/api/auth/organization/list') return Response.json([{ id: 'w', name: 'Demo' }])
+      if (path === '/api/project') {
+        started()
+        await pending
+        return Response.json([{ id: 'p', workspaceId: 'w', name: 'Project', slug: 'APP' }])
+      }
+      return Response.json({ data: { id: 'p', columns: [], plannedTasks: [], archivedTasks: [] },
+        pagination: { page: 1, totalPages: 1 } })
+    }
+    await worker.request('connect', config)
+    const board = worker.request('tasks', { projectId: 'p' })
+    await lookup
+    await worker.request('disconnect')
+    resume()
+    await assert.rejects(board, /abort/i)
+    assert.deepEqual(paths, ['/api/auth/get-session', '/api/auth/organization/list', '/api/project'])
+  } finally {
+    resume()
+    globalThis.fetch = originalFetch
+    await worker.deactivate()
+  }
+})
+
 test('сохраняет ключ только в Secrets, не раскрывает его панели и сохраняет старое подключение при ошибке нового', async () => {
   const host = mockHost()
   const worker = await mountWorker(main, {host})

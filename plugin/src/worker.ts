@@ -2,11 +2,12 @@ import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
-  checkConnection, getBranchPattern, getRelatedTasks, getTask, getTaskSummary, listBoard, listProjects, listTaskRelations,
+  checkConnection, getBranchPattern, getRelatedTasks, getTaskSummary, listProjects, listTaskRelations,
   normalizeApiUrl, normalizeWebUrl, taskWebUrl
 } from './api.ts'
-import type { Config, Project, Task } from './api.ts'
-import { kaneoAvatarUrl, readAvatar } from './avatar.ts'
+import type { Config, Project } from './api.ts'
+import { readAvatar } from './avatar.ts'
+import { createTaskReader, taskKey } from './task-reader.ts'
 import { loadActivity } from './task-activity.ts'
 import { OutcomeUnknown } from './orca-receipts.ts'
 import { validRef } from './git-ref.ts'
@@ -14,7 +15,7 @@ import { taskMessage } from './task-message.ts'
 import { linkedTrees, rememberTree, treeKey } from './tree-links.ts'
 import { createBoardPages } from './board-pages.ts'
 import * as hostCli from './chat.ts'
-import type { MessageContext, PanelState, ProjectLink, TaskCard, TaskRow } from './protocol.ts'
+import type { MessageContext, PanelState, ProjectLink } from './protocol.ts'
 
 type Connection = Config & { connectionId: string; userId: string; account: string; projectId: string }
 const secretName = 'connection-v1'
@@ -37,17 +38,6 @@ function accountScope(config: Connection) {
   return createHash('sha256').update(account).digest('hex')
 }
 
-function row(task: Task, project: Project, userId: string): TaskRow {
-  return {
-    id: task.id, key: task.number == null ? task.id : project.slug + '-' + task.number,
-    title: task.title, status: task.status, statusName: task.statusName || task.status,
-    priority: task.priority, assignee: task.assigneeName || '', mine: task.assigneeId === userId,
-    labels: task.labels, isSubtask: task.isSubtask, bucket: task.bucket, assigned: Boolean(task.assigneeId),
-    labelDetails: task.labelDetails, dueDate: task.dueDate,
-    ...(task.subtaskCounts ? { subtaskCounts: task.subtaskCounts } : {})
-  }
-}
-
 export default function activate(orca: OrcaWorkerApi) {
   registerHandlers(orca, hostCli)
 }
@@ -59,8 +49,7 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
   } = cli
   let catalog: { connection: string; projects: Project[] } | null = null
   const boardPages = createBoardPages()
-  const columns = new Map<string, string>()
-  let boardAvatars: { scope: string; images: Map<string, string> } | undefined
+  const taskReader = createTaskReader()
   let sequence = Promise.resolve()
   function change<T>(fn: () => Promise<T>): Promise<T> {
     const next = sequence.then(fn)
@@ -81,34 +70,31 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
   async function projects(config: Connection, refresh = false, warn?: (message: string) => void, signal?: AbortSignal) {
     const key = scope(config)
     if (!refresh && catalog?.connection === key) return catalog.projects
-    const result = await listProjects(config, warn, signal)
+    const active = taskReader.readSignal(signal)
+    const result = await listProjects(config, warn, active)
+    active.throwIfAborted()
     catalog = {connection: key, projects: result}
     return result
   }
-  async function findProject(config: Connection, id: string) {
-    const project = (await projects(config)).find(entry => entry.id === id)
+  async function findProject(config: Connection, id: string, signal?: AbortSignal) {
+    const project = (await projects(config, false, undefined, signal)).find(entry => entry.id === id)
     if (!project) throw new Error('Проект недоступен. Обновите список проектов.')
     return project
   }
-  async function card(config: Connection, projectId: string, taskId: string, signal: AbortSignal): Promise<TaskCard> {
-    const project = await findProject(config, projectId)
-    const task = await getTask(config, project.id, requiredText(taskId, 'Задача'), signal)
-    const imageScope = JSON.stringify([scope(config), projectId])
-    const imageKey = JSON.stringify([task.id, task.assigneeId])
-    const assigneeImage = kaneoAvatarUrl(config, task.assigneeImage) ||
-      (boardAvatars?.scope === imageScope ? boardAvatars.images.get(imageKey) : undefined)
-    return {
-      ...row(task, project, config.userId), ...(assigneeImage ? { assigneeImage } : {}),
-      statusName: columns.get(JSON.stringify([scope(config),project.id,task.status])) ?? task.statusName ?? task.status,
-      ...(task.labelsUnavailable ? { labelsUnavailable: true } : {}),
-      number: task.number, description: task.description ?? '', url: taskWebUrl(config.webUrl, project.workspaceId, project.id, task.id)
-    }
+  /** Bind access checks and cursor reads to the connection active at request time. */
+  async function readProject(id: unknown, request: AbortSignal) {
+    const signal = taskReader.readSignal(request)
+    const config = await requireConnection()
+    signal.throwIfAborted()
+    const project = await findProject(config, requiredText(id, 'Проект'), signal)
+    signal.throwIfAborted()
+    return { config, project, signal }
   }
 
   async function verifyTask(config: Connection, input: MessageContext & { projectId: string; taskId: string }) {
     const project = await findProject(config, requiredText(input?.projectId, 'Проект Kaneo'))
     const task = await getTaskSummary(config, project.id, requiredText(input?.taskId, 'Задача'))
-    const key = row(task, project, config.userId).key
+    const key = taskKey(task, project)
     const url = taskWebUrl(config.webUrl, project.workspaceId, project.id, task.id)
     if (input.expectedKey !== key || input.expectedUrl !== url) {
       throw new Error('Номер или адрес изменился. Откройте карточку ещё раз.')
@@ -268,8 +254,7 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
     await orca.secrets.set(secretName, JSON.stringify(next))
     catalog = null
     boardPages.clear()
-    columns.clear()
-    boardAvatars = undefined
+    taskReader.clear()
     orca.panels.post('connection.changed', {})
     return publicState(next)
   }))
@@ -277,12 +262,12 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
     await orca.secrets.delete(secretName)
     catalog = null
     boardPages.clear()
-    columns.clear()
-    boardAvatars = undefined
+    taskReader.clear()
     orca.panels.post('connection.changed', {})
     return publicState(null)
   }))
-  orca.panels.handle('projects', async (_, { signal }) => {
+  orca.panels.handle('projects', async (_, request) => {
+    const signal = taskReader.readSignal(request.signal)
     let warning = ''
     const result = await projects(await requireConnection(), true, message => { warning = message }, signal)
     return { projects: result, ...(warning ? { warning } : {}) }
@@ -294,52 +279,42 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
     await orca.secrets.set(secretName, JSON.stringify(next))
     return publicState(next)
   }))
-  orca.panels.handle('tasks', async (input, { signal }) => {
-    const config = await requireConnection()
-    const project = await findProject(config, requiredText(input?.projectId,'Проект'))
+  orca.panels.handle('tasks', async (input, request) => {
+    const { config, project, signal } = await readProject(input?.projectId, request.signal)
+    signal.throwIfAborted()
     const pageScope = JSON.stringify([scope(config), project.id])
     if (input.cursor !== undefined) return boardPages.tasks(pageScope, requiredText(input.cursor, 'Курсор'))
-    const { tasks, columns: projectColumns, includeSubtasks } = await listBoard(config, project.id, signal)
+    const board = await taskReader.list(config, project, signal)
     signal.throwIfAborted()
-    for (const column of projectColumns) columns.set(JSON.stringify([scope(config), project.id, column.id]), column.name)
-    const images = new Map<string, string>()
-    const rows = tasks.map(task => {
-      if (task.bucket === 'backlog') columns.set(JSON.stringify([scope(config), project.id, task.status]), task.statusName)
-      const assigneeImage = kaneoAvatarUrl(config, task.assigneeImage)
-      if (assigneeImage) images.set(JSON.stringify([task.id, task.assigneeId]), assigneeImage)
-      return { ...row(task, project, config.userId), ...(assigneeImage ? { assigneeImage } : {}) }
-    })
-    boardAvatars = { scope: JSON.stringify([scope(config), project.id]), images }
-    return boardPages.tasks(pageScope, { tasks: rows, columns: projectColumns, includeSubtasks })
+    return boardPages.tasks(pageScope, board)
   })
-  orca.panels.handle('taskRelations', async (input, { signal }) => {
-    const config = await requireConnection()
-    const project = await findProject(config, requiredText(input?.projectId, 'Проект'))
+  orca.panels.handle('taskRelations', async (input, request) => {
+    const { config, project, signal } = await readProject(input?.projectId, request.signal)
+    signal.throwIfAborted()
     const pageScope = JSON.stringify([scope(config), project.id])
     if (input.cursor !== undefined) return boardPages.taskRelations(pageScope, requiredText(input.cursor, 'Курсор'))
-    return boardPages.taskRelations(pageScope, { relations: await listTaskRelations(config, project.id, signal) })
+    const relations = await listTaskRelations(config, project.id, signal)
+    signal.throwIfAborted()
+    return boardPages.taskRelations(pageScope, { relations })
   })
   orca.panels.handle('avatar', async (input, { signal }) => {
     const config = await requireConnection()
     return { src: await readAvatar(config, requiredText(input?.url, 'Аватар'), signal) }
   })
-  orca.panels.handle('detail', async (input, { signal }) => ({
-    task: await card(await requireConnection(), requiredText(input?.projectId,'Проект'), input?.taskId, signal)
-  }))
-  orca.panels.handle('taskSupplement', async (input, { signal }) => {
-    const config = await requireConnection()
-    const project = await findProject(config, requiredText(input?.projectId, 'Проект'))
+  orca.panels.handle('detail', async (input, request) => {
+    const { config, project, signal } = await readProject(input?.projectId, request.signal)
+    const task = await taskReader.get(config, project, requiredText(input?.taskId, 'Задача'), signal)
+    signal.throwIfAborted()
+    return { task }
+  })
+  orca.panels.handle('taskSupplement', async (input, request) => {
+    const { config, project, signal } = await readProject(input?.projectId, request.signal)
     const taskId = requiredText(input?.taskId, 'Задача')
     await getTaskSummary(config, project.id, taskId, signal)
-    const knownProjects = await projects(config)
+    const knownProjects = await projects(config, false, undefined, signal)
     const workspaceProjects = new Map(knownProjects.filter(row => row.workspaceId === project.workspaceId)
       .map(row => [row.id, row]))
-    const prefix = [scope(config), project.id]
-    const statusNames = new Map<string, string>()
-    for (const [key, name] of columns) {
-      const [connectionId, projectId, status] = JSON.parse(key) as [string, string, string]
-      if (connectionId === prefix[0] && projectId === prefix[1]) statusNames.set(status, name)
-    }
+    const statusNames = taskReader.statusNames(config, project)
     let activityWarning = ''
     const [activity, references] = await Promise.all([
       loadActivity(config, taskId, project.workspaceId, { id: config.userId, name: config.account }, statusNames,
