@@ -1,0 +1,50 @@
+name: Kaneo for Orca checks
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.21.0
+          package-manager-cache: false
+      - run: node --test "tests/*.test.mjs"
+
+  panel:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.21.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/check-upstream.mjs
+      - run: pnpm run lint
+      - run: pnpm run build
+      - name: Verify the built panel and licenses match the source
+        run: |
+          git status --short -- plugin/ui plugin/licenses
+          test -z "$(git status --porcelain -- plugin/ui plugin/licenses)"
+      - run: pnpm run test:panel
+      - run: python3 scripts/package.py
+      - name: Verify the ZIP and its checksum
+        run: |
+          cd dist
+          sha256sum --check *.zip.sha256
+          unzip -tq *.zip
