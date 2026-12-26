@@ -2,23 +2,23 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import type { ChatGroup } from "../../../../plugin/src/chat";
-import type { ProjectRef, TaskCard } from "../../../../plugin/src/protocol";
+import type { TaskCard } from "../../../../plugin/src/protocol";
 import { taskMessage } from "../../../../plugin/src/task-message";
 import { Field, Picker, Status } from "../../app/controls";
 import { describeError, request } from "../../integration/orca/bridge";
-import { resolveLink } from "../settings/project-links";
+import { resolveLink, type ProjectCatalog } from "../settings/project-links";
 import { useTaskDraft } from "./task-drafts";
 import { TaskExcerpt, TaskMessagePreview } from "./task-excerpt";
 
 export type TaskActionProps = {
   draftScope: string;
   projectId: string;
-  projects: ProjectRef[];
+  catalog: ProjectCatalog;
   task: TaskCard;
   onClose: (message?: string) => void;
 };
 
-export function ChatForm({ draftScope, projectId, projects, task, onClose }: TaskActionProps) {
+export function ChatForm({ draftScope, projectId, catalog, task, onClose }: TaskActionProps) {
   const [groups, setGroups] = useState<ChatGroup[]>([]);
   const [target, setTarget] = useState({ project: "", chatId: "" });
   const {
@@ -58,7 +58,7 @@ export function ChatForm({ draftScope, projectId, projects, task, onClose }: Tas
         }
         const linked = resolveLink(
           projectId,
-          projects,
+          catalog,
           loaded.filter((group) => group.id !== "workspace:unassigned"),
           links,
         );
@@ -86,7 +86,7 @@ export function ChatForm({ draftScope, projectId, projects, task, onClose }: Tas
     return () => {
       active = false;
     };
-  }, [projectId, projects, attempt]);
+  }, [projectId, catalog, attempt]);
 
   const project = groups.find((group) => group.id === target.project);
   const selectedChat = project?.chats.find((chat) => chat.id === target.chatId);

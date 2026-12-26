@@ -14,15 +14,17 @@ const labels = {
 export function LinkedTrees({
   taskId,
   projectId,
-  revision,
+  creating,
 }: {
   taskId: string;
   projectId: string;
-  revision: number;
+  creating: boolean;
 }) {
   const [trees, setTrees] = useState<LinkedTree[] | null>([]);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    // The form may have unmounted while the worker was still creating the tree.
+    if (creating) return;
     const controller = new AbortController();
     request("linkedTrees", { taskId, projectId }, { signal: controller.signal })
       .then(({ trees }) => {
@@ -32,7 +34,7 @@ export function LinkedTrees({
         if (!controller.signal.aborted) setTrees(null);
       });
     return () => controller.abort();
-  }, [taskId, projectId, revision, attempt]);
+  }, [taskId, projectId, creating, attempt]);
 
   if (!trees)
     return (

@@ -80,7 +80,7 @@ function Activity({
 
 export function TaskSections({
   taskId,
-  treeRevision,
+  creatingTree,
   projectId,
   rows,
   columns,
@@ -89,7 +89,7 @@ export function TaskSections({
   actions,
 }: {
   taskId: string;
-  treeRevision: number;
+  creatingTree: boolean;
   projectId: string;
   rows: TaskRow[];
   columns: TaskColumn[];
@@ -228,7 +228,7 @@ export function TaskSections({
           )
         )}
       </section>
-      <LinkedTrees projectId={projectId} taskId={taskId} revision={treeRevision} />
+      <LinkedTrees projectId={projectId} taskId={taskId} creating={creatingTree} />
       {actions}
       <section aria-label="Активность" className="border-t border-border/80 pt-4">
         <SectionHeader title="Активность" />

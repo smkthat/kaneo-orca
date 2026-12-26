@@ -27,7 +27,7 @@ const setupOptions = [
   { id: "run", label: "Запустить" },
 ];
 
-export function WorktreeForm({ draftScope, projectId, projects, task, onClose }: TaskActionProps) {
+export function WorktreeForm({ draftScope, projectId, catalog, task, onClose }: TaskActionProps) {
   const [context, setContext] = useState<{
     environments: Choice[];
     links: ProjectLink[];
@@ -76,7 +76,7 @@ export function WorktreeForm({ draftScope, projectId, projects, task, onClose }:
     ])
       .then(([{ environments }, { links }, templates]) => {
         if (!active) return;
-        const slug = projects.find((project) => project.id === projectId)?.slug ?? "";
+        const slug = catalog.projects.find((project) => project.id === projectId)?.slug ?? "";
         setContext({ environments, links, branch: taskBranch(task, slug, templates) });
         setEnvironment(environments[0]?.id ?? "");
         setFeedback(
@@ -91,7 +91,7 @@ export function WorktreeForm({ draftScope, projectId, projects, task, onClose }:
     return () => {
       active = false;
     };
-  }, [environmentAttempt, projectId, projects, task]);
+  }, [environmentAttempt, projectId, catalog, task]);
 
   useEffect(() => {
     if (!environment) return;
@@ -131,7 +131,7 @@ export function WorktreeForm({ draftScope, projectId, projects, task, onClose }:
       ]),
     ).values(),
   ];
-  const linked = context && resolveLink(projectId, projects, repoChoices, context.links);
+  const linked = context && resolveLink(projectId, catalog, repoChoices, context.links);
   const selectedRepo =
     [repo, linked?.orcaId].find((id) => repoChoices.some((row) => row.id === id)) ?? "";
   const missingLink = options && linked && !repoChoices.some((row) => row.id === linked.orcaId);

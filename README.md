@@ -2,9 +2,9 @@
 title: "Kaneo for Orca"
 description: "Install the panel, browse Kaneo tasks and send instructions to an Orca agent."
 status: draft
-version: "0.10.0"
+version: "0.10.1"
 date: "2026-12-26"
-reason: "Document macOS and Linux coverage, update approval, empty chats and local branch names."
+reason: "Explain project selection when a workspace is unavailable or a saved link changes."
 tags: [orca, kaneo, reference]
 ---
 
@@ -102,7 +102,10 @@ project-wide task relations, the list stays flat.
 
 Open **Настройки → Привязки проектов** to map a Kaneo project to one
 Orca project. The `auto` badge means the name is unique in both lists.
-If a manual link becomes unavailable, select the project explicitly.
+If some Kaneo workspaces fail to load, only saved links apply. Select the
+project explicitly if the saved link is missing or unavailable.
+Saving or removing a link closes the open action form. Reopen it to check
+the new destination and branch. The panel retains the instruction and quote.
 In the link editor, the `id` button moves `{id}` to the end of the pattern.
 
 Copying a branch name and creating a worktree use the same order of precedence.

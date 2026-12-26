@@ -1,19 +1,23 @@
 import { generateBranchName } from "../../../../vendor/kaneo/apps/web/src/components/task/header/branch-name.ts";
 import { validRef } from "../../../../plugin/src/git-ref.ts";
-import type { ProjectLink, ProjectRef, TaskCard } from "../../../../plugin/src/protocol";
+import type { PluginRequestOutput } from "orca";
+import type { ProjectLink, TaskCard } from "../../../../plugin/src/protocol";
 import type { Choice } from "../../app/controls";
 
 export const idToken = "{id}";
 export const defaultPattern = "task/" + idToken;
+export type ProjectCatalog = PluginRequestOutput<"projects">;
 
+/** A missing workspace can hide a duplicate project name. Only explicit links are safe then. */
 export function resolveLink(
   kaneoId: string,
-  projects: ProjectRef[],
+  { projects, warning }: ProjectCatalog,
   orcaProjects: Choice[],
   links: ProjectLink[],
 ) {
   const manual = links.find((link) => link.kaneoId === kaneoId);
   if (manual) return manual;
+  if (warning) return null;
   const name = projects.find((project) => project.id === kaneoId)?.name;
   if (!name || projects.filter((project) => project.name === name).length !== 1) return null;
   const matches = orcaProjects.filter((project) => project.label === name);

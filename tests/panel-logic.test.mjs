@@ -26,15 +26,20 @@ test("единое имя учитывает приоритет, кирилли�
   );
 });
 
-test("автоматическая привязка требует однозначного совпадения с обеих сторон", () => {
+test("require a complete catalog and a unique match on both sides for automatic links", () => {
   const project = { id: "p", name: "Панель" };
   const repo = { id: "repo", label: project.name };
   const link = { kaneoId: "p", orcaId: "removed", pattern: "task/{id}" };
-  assert.equal(resolveLink("p", [project], [repo], []).orcaId, "repo");
-  assert.equal(resolveLink("p", [project], [repo], [link]), link);
-  assert.equal(resolveLink("p", [project], [{ ...repo, label: "Другой" }], []), null);
-  assert.equal(resolveLink("p", [project, { ...project, id: "p2" }], [repo], []), null);
-  assert.equal(resolveLink("p", [project], [repo, { ...repo, id: "repo2" }], []), null);
+  const catalog = { projects: [project] };
+  const partial = { ...catalog, warning: "Workspace unavailable" };
+  const duplicate = { projects: [project, { ...project, id: "p2" }] };
+  assert.equal(resolveLink("p", catalog, [repo], []).orcaId, "repo");
+  assert.equal(resolveLink("p", catalog, [repo], [link]), link);
+  assert.equal(resolveLink("p", catalog, [{ ...repo, label: "Другой" }], []), null);
+  assert.equal(resolveLink("p", duplicate, [repo], []), null);
+  assert.equal(resolveLink("p", catalog, [repo, { ...repo, id: "repo2" }], []), null);
+  assert.equal(resolveLink("p", partial, [repo], []), null);
+  assert.equal(resolveLink("p", partial, [repo], [link]), link);
 });
 
 test("связанная, потерянная и циклическая подзадачи остаются доступны", () => {

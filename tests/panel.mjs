@@ -154,10 +154,21 @@ async function checkWorktree(page) {
   await page.getByText("Передать номер и ссылку на задачу", { exact: true }).click();
   assert.equal(await preview.textContent(), expectedHead + "\n\n" + instruction);
   const delivered = page.viewportSize().width === 1100;
+  const navigateDuringCreation = page.viewportSize().width === 390;
+  if (navigateDuringCreation) await page.evaluate(() => (window.fixture.delay = true));
   await page.evaluate((value) => {
     window.fixture.delivered = value;
   }, delivered);
   await button(page, "Создать и запустить").click();
+  if (navigateDuringCreation) {
+    await page.waitForFunction(() => !!window.fixture.finish);
+    await button(page, "К списку задач").click();
+    await openTask(page, "Разобрать отзывы");
+    await button(page, "К списку задач").click();
+    await openTask(page, "Проверить сборку");
+    assert.equal(await start.isDisabled(), true);
+    await page.evaluate(() => window.fixture.finish());
+  }
   if (delivered) await start.and(page.locator(":focus")).waitFor();
   else {
     await page.getByText("Дерево создано. Поручение не доставлено.").waitFor();
@@ -196,6 +207,47 @@ async function checkWorktree(page) {
   }
 }
 
+async function checkProjectSelection(page, partial) {
+  await openTask(page, "Проверить сборку");
+  const start = button(page, "Создать рабочее дерево");
+  const project = page
+    .getByRole("region", { name: "Карточка задачи" })
+    .getByRole("combobox", { name: "Проект", exact: true });
+  await start.click();
+  if (partial) {
+    await project.click();
+    await page.getByRole("option", { name: "Сервис" }).waitFor();
+    await page.keyboard.press("Escape");
+    assert.equal(await button(page, "Создать").isDisabled(), true);
+    await project.getByText("Выберите проект").waitFor();
+    await button(page, "Отмена").click();
+    return;
+  }
+  await project.getByText("Сервис").waitFor();
+  const agent = page.getByLabel("Агент", { exact: true });
+  const prompt = page.getByRole("textbox", { name: "Первое сообщение" });
+  await agent.fill("codex");
+  await prompt.fill(instruction);
+  await button(page, "Настройки").click();
+  await page.getByRole("tab", { name: "Привязки проектов" }).click();
+  await button(page, "Изменить привязку Сервис").click();
+  await page.getByRole("combobox", { name: "Проект Orca" }).click();
+  await page.getByRole("option", { name: "Чужой проект" }).click();
+  await page.getByLabel("Шаблон ветки").fill("fix/{id}");
+  await button(page, "Сохранить").click();
+  await button(page, "Сохранить").waitFor({ state: "hidden" });
+  await button(page, "К задачам").click();
+  await start.click();
+  await project.getByText("Чужой проект").waitFor();
+  await button(page, "Дополнительно").click();
+  assert.equal(await page.getByRole("textbox", { name: "Новая ветка" }).inputValue(), "fix/app-1");
+  await agent.fill("codex");
+  assert.equal(await prompt.inputValue(), instruction);
+  await button(page, "Отмена").click();
+  await button(page, "Скопировать имя ветки").click();
+  await page.waitForFunction(() => window.fixture.copied === "fix/app-1");
+}
+
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
   for (const width of [320, 390, 1100]) {
@@ -208,11 +260,20 @@ try {
     await page.goto(origin);
     await checkChat(page);
     await checkWorktree(page);
+    if (width === 1100) await checkProjectSelection(page, false);
     assert.deepEqual(await page.evaluate(() => window.fixture.unexpected), []);
     assert.deepEqual(errors, []);
     await page.close();
     console.log("Панель Kaneo, ширина " + width + " px — проверки прошли");
   }
+  const partial = await browser.newPage({ viewport: { width: 1100, height: 860 } });
+  partial.setDefaultTimeout(7500);
+  await partial.route("**/*", servePanel);
+  await partial.addInitScript(installOrca, { partial: true });
+  await partial.goto(origin);
+  await checkProjectSelection(partial, true);
+  assert.deepEqual(await partial.evaluate(() => window.fixture.unexpected), []);
+  await partial.close();
 } finally {
   await browser.close();
 }

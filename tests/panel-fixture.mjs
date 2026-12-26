@@ -1,5 +1,5 @@
-// Выполняется в изолированной вкладке до запуска панели. Настоящие Orca и Kaneo не нужны.
-export function installOrca() {
+// Run in a fresh tab before the panel starts, without a live Orca or Kaneo.
+export function installOrca({ partial = false } = {}) {
   const project = {
     id: "p",
     name: "Сервис",
@@ -24,14 +24,15 @@ export function installOrca() {
     { id: "todo", name: "В очереди", position: 0, icon: null, isFinal: false },
     { id: "done", name: "Готово", position: 1, icon: null, isFinal: true },
   ];
-  const link = { kaneoId: "p", orcaId: "repo", pattern: "feature/{id}" };
+  let link = partial ? null : { kaneoId: "p", orcaId: "repo", pattern: "feature/{id}" };
   const repo = { id: "repo", label: "Сервис" };
+  const other = { id: "other", label: "Чужой проект" };
   const chats = [{ id: "chat", label: "Ведение проекта" }];
   const fixture = {
     sent: [],
     trees: [],
     copied: "",
-    repoAvailable: false,
+    repoAvailable: partial,
     unknown: false,
     unexpected: [],
   };
@@ -59,7 +60,7 @@ export function installOrca() {
               projectId: project.id,
             };
           case "projects":
-            return { projects: [project] };
+            return { projects: [project], warning: partial ? "Неполный список проектов" : "" };
           case "tasks":
             return { tasks, columns, includeSubtasks: true };
           case "taskRelations":
@@ -89,9 +90,14 @@ export function installOrca() {
                 })),
             };
           case "projectLinks":
+            return { links: link ? [link] : [] };
+          case "orcaProjects":
+            return { projects: [repo, other] };
+          case "saveProjectLink":
+            link = input;
             return { links: [link] };
           case "branchPattern":
-            return { pattern: "kaneo/{number}", manual: link.pattern };
+            return { pattern: "kaneo/{number}", manual: link?.pattern };
           case "chats":
             return { supported: true, groups: [{ ...repo, chats }] };
           case "sendChat":
@@ -101,17 +107,21 @@ export function installOrca() {
           case "worktreeEnvironments":
             return { environments: [{ id: "local", label: "Эта Orca" }] };
           case "worktreeOptions": {
-            const target = fixture.repoAvailable ? repo : { id: "other", label: "Чужой проект" };
-            const setup = {
-              id: "setup",
+            const targets = (fixture.repoAvailable ? [repo, other] : [other]).map((target) => ({
+              id: "setup-" + target.id,
               projectId: target.id,
               label: target.label,
               hostId: "local",
               hostLabel: "Локальный компьютер",
-            };
-            return { targets: [setup], parents: [], agents: [] };
+            }));
+            return { targets, parents: [], agents: [] };
           }
           case "createWorktree":
+            if (fixture.delay) {
+              await new Promise((resolve) => {
+                fixture.finish = resolve;
+              });
+            }
             fixture.trees.push(input);
             return {
               worktreeId: "tree",

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import kaneoIcon from "../../../vendor/kaneo/apps/web/public/favicon.svg";
 import type {
   PanelState,
-  ProjectRef,
   TaskCard,
   TaskColumn,
   TaskRelation,
@@ -12,6 +11,7 @@ import { clearTaskDrafts } from "../features/chat/task-drafts";
 import { readBoard, readRelations } from "../integration/orca/board";
 import { topLevelRows } from "../features/tasks/top-level-rows";
 import { Settings } from "../features/settings/settings";
+import type { ProjectCatalog } from "../features/settings/project-links";
 import { TaskDetail } from "../features/tasks/task-detail";
 import { TaskList } from "../features/tasks/task-list";
 import { TaskToolbar, type TaskScope } from "../features/tasks/task-toolbar";
@@ -31,6 +31,7 @@ export function App() {
   const [error, setError] = useState("");
   const [settings, setSettings] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [linkRevision, setLinkRevision] = useState(0);
   const pendingEdit = useRef(false);
   const loadVersion = useRef(0);
   const appearance = useTheme(connection?.themeScope || "default");
@@ -104,6 +105,7 @@ export function App() {
                 );
               }}
               onConnection={change}
+              onLinksChanged={() => setLinkRevision((value) => value + 1)}
             />
           )}
           {connection.connected && (
@@ -111,6 +113,7 @@ export function App() {
               <TaskDesk
                 key={revision}
                 initialProject={connection.projectId}
+                linkRevision={linkRevision}
                 draftScope={connection.themeScope || "default"}
                 appearance={appearance}
                 account={connection.account}
@@ -132,18 +135,20 @@ const backlog: TaskColumn[] = [
 
 function TaskDesk({
   initialProject,
+  linkRevision,
   draftScope,
   appearance,
   account,
   onSettings,
 }: {
   initialProject: string;
+  linkRevision: number;
   draftScope: string;
   appearance: ReturnType<typeof useTheme>;
   account: string;
   onSettings: () => void;
 }) {
-  const [projects, setProjects] = useState<ProjectRef[]>([]);
+  const [catalog, setCatalog] = useState<ProjectCatalog>({ projects: [] });
   const [projectId, setProjectId] = useState(initialProject);
   const [rows, setRows] = useState<TaskRow[]>([]);
   const [columns, setColumns] = useState<TaskColumn[]>([]);
@@ -162,7 +167,6 @@ function TaskDesk({
   const [busy, setBusy] = useState(true);
   const [notice, setNotice] = useState("Загрузка проектов…");
   const [failed, setFailed] = useState<"projects" | { projectId: string; taskId?: string }>();
-  const [projectWarning, setProjectWarning] = useState("");
   const [relationWarning, setRelationWarning] = useState("");
   const pending = useRef<AbortController | null>(null);
   const version = useRef(0);
@@ -235,14 +239,12 @@ function TaskDesk({
   async function refresh() {
     const current = start("Загрузка проектов…");
     try {
-      setProjectWarning("");
       const result = await request("projects", undefined, {
         signal: pending.current!.signal,
         timeoutMs: 110000,
       });
       if (current !== version.current) return;
-      setProjects(result.projects);
-      setProjectWarning(result.warning || "");
+      setCatalog(result);
       const project = projectId
         ? result.projects.find((entry) => entry.id === projectId)
         : result.projects[0];
@@ -360,7 +362,7 @@ function TaskDesk({
   const detailOpen = openingLinkedTask || (mobileDetail && !!taskId);
   const message = [
     notice || (filtered && !visible.length ? "По этому фильтру задач не найдено." : ""),
-    projectWarning,
+    catalog.warning,
     relationWarning,
   ]
     .filter(Boolean)
@@ -377,7 +379,7 @@ function TaskDesk({
     <div ref={desk} className="task-desk min-h-0 w-full" data-detail-open={detailOpen}>
       <div className="task-pane flex min-h-0 min-w-0 flex-col border-r">
         <TaskToolbar
-          projects={projects}
+          projects={catalog.projects}
           projectId={projectId}
           busy={busy}
           scope={scope}
@@ -425,11 +427,11 @@ function TaskDesk({
         <PanelFooter appearance={appearance} account={account} />
       </div>
       <TaskDetail
-        key={taskId}
+        key={JSON.stringify([projectId, taskId, linkRevision])}
         draftScope={draftScope}
         taskId={taskId}
         projectId={projectId}
-        projects={projects}
+        catalog={catalog}
         rows={rows}
         columns={[...columns, ...backlog]}
         onOpenTask={openLinkedTask}

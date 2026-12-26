@@ -2,7 +2,8 @@ import { CalendarDays, GitBranch, MessageSquareShare, Tag } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { propertyChipClass } from "@/components/custom-fields/property-chip-class";
 import { cn } from "@/lib/cn";
-import type { ProjectRef, TaskCard, TaskColumn, TaskRow } from "../../../../plugin/src/protocol";
+import type { TaskCard, TaskColumn, TaskRow } from "../../../../plugin/src/protocol";
+import type { ProjectCatalog } from "../settings/project-links";
 import { IconButton, Status } from "../../app/controls";
 import { describeError, httpUrl, request } from "../../integration/orca/bridge";
 import { ChatForm } from "../chat/chat-form";
@@ -34,7 +35,7 @@ export function TaskDetail({
   draftScope,
   taskId,
   projectId,
-  projects,
+  catalog,
   columns,
   rows,
   onOpenTask,
@@ -47,7 +48,7 @@ export function TaskDetail({
   draftScope: string;
   taskId: string;
   projectId: string;
-  projects: ProjectRef[];
+  catalog: ProjectCatalog;
   columns: TaskColumn[];
   rows: TaskRow[];
   onOpenTask: (projectId: string, taskId: string) => void;
@@ -61,13 +62,11 @@ export function TaskDetail({
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [action, setAction] = useState<"chat" | "worktree">();
-  const { pendingMessage, clear: clearPrompt } = useTaskDraft(
-    draftScope,
-    projectId,
-    taskId,
-    "worktree",
-  );
-  const [treeRevision, setTreeRevision] = useState(0);
+  const {
+    pendingMessage,
+    busy: creatingTree,
+    clear: clearPrompt,
+  } = useTaskDraft(draftScope, projectId, taskId, "worktree");
   const [feedback, setFeedback] = useState("");
   const [headerFeedback, setHeaderFeedback] = useState("");
   const formArea = useRef<HTMLDivElement>(null);
@@ -128,7 +127,7 @@ export function TaskDetail({
     }
   }
 
-  const project = projects.find(({ id }) => id === projectId);
+  const project = catalog.projects.find(({ id }) => id === projectId);
   const currentColumn = columns.find(({ id }) => id === task?.status);
   const statusName =
     task?.statusName && task.statusName !== task.status
@@ -145,7 +144,6 @@ export function TaskDetail({
   const labels =
     task?.labelDetails ?? task?.labels.map((name) => ({ id: name, name, color: "" })) ?? [];
   function close(message = "") {
-    if (action === "worktree" && message) setTreeRevision((value) => value + 1);
     setAction(undefined);
     setFeedback(message);
     const trigger = action === "chat" ? chatButton : treeButton;
@@ -248,7 +246,7 @@ export function TaskDetail({
           <TaskSections
             taskId={taskId}
             projectId={projectId}
-            treeRevision={treeRevision}
+            creatingTree={creatingTree}
             rows={rows}
             columns={columns}
             onOpen={onOpenTask}
@@ -258,10 +256,10 @@ export function TaskDetail({
                 {action ? (
                   <div ref={formArea} tabIndex={-1} className="min-w-0 outline-none">
                     {action === "chat" ? (
-                      <ChatForm {...{ draftScope, projectId, task, projects }} onClose={close} />
+                      <ChatForm {...{ draftScope, projectId, task, catalog }} onClose={close} />
                     ) : (
                       <WorktreeForm
-                        {...{ draftScope, projectId, task, projects }}
+                        {...{ draftScope, projectId, task, catalog }}
                         onClose={close}
                       />
                     )}
@@ -282,6 +280,7 @@ export function TaskDetail({
                     {!pendingMessage && (
                       <IconButton
                         ref={treeButton}
+                        disabled={creatingTree}
                         label="Создать рабочее дерево"
                         variant="outline"
                         onClick={() => {
@@ -294,6 +293,7 @@ export function TaskDetail({
                     )}
                   </div>
                 )}
+                {creatingTree && !action && <Status>Orca создаёт рабочее дерево…</Status>}
                 {pendingMessage && !action && (
                   <PendingTreeMessage
                     {...pendingMessage}

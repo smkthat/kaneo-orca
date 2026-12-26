@@ -2,9 +2,9 @@
 title: "Kaneo for Orca changelog"
 description: "User-visible changes to the Kaneo plugin for Orca."
 status: active
-version: "1.3.0"
+version: "1.3.1"
 date: "2026-12-26"
-reason: "Record the Linux license fix and consistent display of local Git branches."
+reason: "Record safeguards for partial project lists, changed links and pending worktree messages."
 tags: [orca, kaneo, reference]
 ---
 
@@ -33,6 +33,10 @@ authors. Link the release heading to a tag comparison when tags exist.
 
 ### Bug Fixes
 
+- Require an explicit project choice when the Kaneo project list is
+  incomplete and no saved link applies. Refresh destinations after link edits.
+- Keep an undelivered prompt available when you return to a task while
+  Orca is still creating its worktree.
 - Find the lowercase `clsx` license when building on a case-sensitive
   filesystem, including Linux.
 - Show short local branch names in worktree confirmations and reopened
