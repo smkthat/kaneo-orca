@@ -50,7 +50,9 @@ export function createTaskReader() {
     const active = readSignal(signal)
     const board = await listBoard(ctx, project.id, active)
     active.throwIfAborted()
-    const names = new Map(board.columns.map(column => [column.id, column.name]))
+    // History can reference columns and backlog states absent from the latest board.
+    const names = new Map(statusNames(ctx, project))
+    for (const column of board.columns) names.set(column.id, column.name)
     const images = new Map<string, string>()
     const tasks = board.tasks.map(task => {
       if (task.bucket === 'backlog') names.set(task.status, task.statusName)

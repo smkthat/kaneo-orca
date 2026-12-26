@@ -86,6 +86,27 @@ test('isolates status and avatar hints by connection, project and current assign
   })
 })
 
+test('keeps historical status names across board refreshes and prefers renamed columns', async () => {
+  const reader = createTaskReader()
+  let first = true
+  await withApi(async () => {
+    const board = page('p', first ? 'Review' : 'Renamed')
+    return Response.json({
+      ...board,
+      data: { ...board.data, plannedTasks: first ? [{ ...task, id: 'later', status: 'planned' }] : [] },
+    })
+  }, async () => {
+    await reader.list(ctx, project, signal)
+    const original = reader.statusNames(ctx, project)
+    first = false
+    await reader.list(ctx, project, signal)
+    const current = reader.statusNames(ctx, project)
+    assert.equal(current.get('planned'), 'Запланировано')
+    assert.equal(current.get('qa'), 'Renamed')
+    assert.equal(original.get('qa'), 'Review')
+  })
+})
+
 test('rejects late board and detail responses after cancellation or clear', async () => {
   const reader = createTaskReader()
   for (const reset of [true, false]) {
