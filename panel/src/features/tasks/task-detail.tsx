@@ -53,7 +53,7 @@ export function TaskDetail({
   columns: TaskColumn[];
   rows: TaskRow[];
   onEditing: (active: boolean) => void;
-  onOpenTask: (projectId: string, taskId: string) => void;
+  onOpenTask: (projectId: string, taskId: string) => boolean;
   onLoaded: (task: TaskCard) => void;
   mobileOpen: boolean;
   focusHeading?: boolean;
@@ -255,7 +255,11 @@ export function TaskDetail({
             creatingTree={creatingTree}
             rows={rows}
             columns={columns}
-            onOpen={onOpenTask}
+            onOpen={(id, task) => {
+              if (!onOpenTask(id, task)) {
+                setHeaderFeedback("Сначала открепите проект, чтобы перейти к задаче другой доски.");
+              }
+            }}
             onExternal={open}
             actions={
               <div className="grid grid-cols-1 gap-2">

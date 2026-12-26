@@ -1,5 +1,4 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
-import { completeProjectCatalog } from './chat.ts'
 import { registerHandlers } from './worker.ts'
 import * as hostCli from './chat.ts'
 import { identifyLocal, resolveProject } from './workspace-context.ts'
@@ -33,6 +32,10 @@ test('only proposes exact unique names and never replaces an existing mapping', 
   assert.equal(resolveProject({ ...snapshot, groups: [group, { ...group, id: 'g2' }] }).kind, 'ambiguous')
   assert.equal(resolveProject({ ...snapshot, links: [{ ...link, orcaId: 'gone' }] }).kind, 'none')
   assert.equal(resolveProject({ ...snapshot, links: [link, { ...link, kaneoId: 'p2' }] }).kind, 'ambiguous')
+  assert.equal(resolveProject({ ...snapshot, links: [link, { ...link, orcaId: 'group2' }] }).kind, 'ambiguous')
+  const duplicate = { ...project, workspaceId: 'other', name: 'Renamed' }
+  assert.equal(resolveProject({ ...snapshot, projects: [project, duplicate], links: [link] }).kind, 'ambiguous')
+  assert.equal(resolveProject({ ...snapshot, projects: [project, duplicate] }).kind, 'ambiguous')
   assert.equal(resolveProject({ ...snapshot, projects: [{ ...project, name: 'Renamed' }], links: [link] }).kind, 'confirmed')
 })
 
@@ -43,14 +46,17 @@ function linkIds() {
 /** Mount an isolated worker with different host and CLI project IDs. */
 async function fixture() {
   const context = { workspaceId: workspace.id, displayName: 'A', branch: 'main', terminals: [] }
-  const state = { user: 'me', partial: false, projects: [project], inventory: async () => inventory }
+  const state = { user: 'me', local: true, partial: false, projects: [project], inventory: async () => inventory }
   const host = mockHost({ results: {
     'workspace.readContext': () => context,
     'workspace.list': { workspaces: [workspace], truncated: false },
     'project.list': { projects: [repo], truncated: false },
   } })
   const worker = await mountWorker({ default: orca => registerHandlers(orca, {
-    ...hostCli, localInventory: () => state.inventory(),
+    ...hostCli,
+    listWorktreeEnvironments: async () => [{ id: 'local', label: 'Local' }, { id: 'remote', label: 'Remote' }],
+    listOrcaProjects: async env => env !== 'local' || state.local ? [{ id: group.id, label: env }] : [],
+    localInventory: () => state.inventory(),
   }) }, { host })
   const original = globalThis.fetch
   globalThis.fetch = async input => {
@@ -155,11 +161,11 @@ test('ignores terminal changes and rejects the first A after focus changes A to 
 
 test('only accepts complete CLI catalogs even when a host or duplicate is omitted', () => {
   const result = { projects: [group] }
-  assert.equal(completeProjectCatalog({ ok: true, result }), true)
+  assert.equal(hostCli.completeProjectCatalog({ ok: true, result }), true)
   for (const patch of [
     { totalCount: 2 }, { truncated: true }, { hostScope: { omittedHostIds: ['ssh:other'] } },
     { projects: [group, group] }, { projects: [group, null] },
-  ]) assert.equal(completeProjectCatalog({ ok: true, result: { ...result, ...patch } }), false)
+  ]) assert.equal(hostCli.completeProjectCatalog({ ok: true, result: { ...result, ...patch } }), false)
 })
 
 test('isolates preferences by server and account and keeps the last manual board apart from a pin', async () => {
@@ -189,5 +195,78 @@ test('isolates preferences by server and account and keeps the last manual board
     const saved = await worker.request('projectLinks')
     await worker.request('removeProjectLink', { revision: saved.revision, kaneoId: 'p' })
     assert.equal((await worker.request('workspaceContext')).match.kind, 'proposal')
+  } finally { await close() }
+})
+
+test('only locally listed projects can be mapped even when a paired environment reuses an ID', async () => {
+  const { worker, state, close } = await fixture()
+  try {
+    assert.deepEqual((await worker.request('orcaProjects')).projects, [{ id: 'group', label: 'local' }])
+    const { revision } = await worker.request('projectLinks')
+    state.local = false
+    assert.deepEqual((await worker.request('orcaProjects')).projects, [])
+    await assert.rejects(worker.request('saveProjectLink', { ...link, revision }))
+    state.local = true
+    assert.equal((await worker.request('workspaceContext')).match.kind, 'proposal')
+  } finally { await close() }
+})
+
+test('a late event invalidates reads without ending the last verified manual selection', async () => {
+  const { worker, context, close } = await fixture()
+  try {
+    const initial = await worker.request('workspaceContext')
+    await worker.emit('workspace.changed', { context: { ...context, workspaceId: 'stale' } })
+    const stillHere = await worker.request('workspaceContext')
+    assert.ok(stillHere.focusEpoch > initial.focusEpoch)
+    assert.equal(stillHere.selectionEpoch, initial.selectionEpoch)
+    context.workspaceId = 'identity:b'
+    await worker.emit('workspace.changed', { context })
+    const next = await worker.request('workspaceContext')
+    assert.ok(next.selectionEpoch > initial.selectionEpoch)
+  } finally { await close() }
+})
+
+test('retains the manual board when a panel reopens until a different workspace is verified', async () => {
+  const { worker, state, context, close } = await fixture()
+  try {
+    state.projects.push({ ...project, id: 'q', name: 'Other' })
+    await worker.request('workspaceContext')
+    await worker.request('selectProject', { projectId: 'q' })
+    assert.equal((await worker.request('state')).projectId, 'q')
+    assert.equal((await worker.request('workspaceContext')).manualProjectId, 'q')
+    await worker.emit('workspace.changed', { context: { ...context, workspaceId: 'stale' } })
+    assert.equal((await worker.request('workspaceContext')).manualProjectId, 'q')
+    context.workspaceId = 'identity:b'
+    await worker.emit('workspace.changed', { context })
+    assert.equal((await worker.request('workspaceContext')).manualProjectId, '')
+    assert.equal((await worker.request('state')).projectId, 'q')
+  } finally { await close() }
+})
+
+test('retains the saved pin, links and integration pattern after a worker restart without workspace access', async () => {
+  const { worker, host, close } = await fixture()
+  try {
+    const { revision } = await worker.request('workflowPreferences')
+    await worker.request('updateWorkflow', { revision, change: { kind: 'pin', projectId: 'p' } })
+    const snap = await worker.request('workspaceContext')
+    await worker.request('workspaceChoice', { revision: snap.revision, ...linkIds(), action: 'confirm' })
+    const saved = host.data()
+    const basic = mockHost({
+      capabilities: ['secrets:own', 'storage:own'],
+      storage: saved.storage as Record<string, import('orca').JsonValue>,
+      secrets: saved.secrets as Record<string, string>,
+    })
+    let enumerated = false
+    const reopened = await mountWorker({ default: orca => registerHandlers(orca, {
+      ...hostCli, localInventory: async () => { enumerated = true; return inventory },
+    }) }, { host: basic })
+    try {
+      assert.equal((await reopened.request('workflowPreferences')).pin, 'p')
+      assert.deepEqual((await reopened.request('projectLinks')).links, [link])
+      assert.deepEqual(await reopened.request('branchPattern', { projectId: 'p' }), { pattern: 'gh/{number}' })
+      assert.equal((await reopened.request('workspaceContext')).tree, null)
+      assert.equal(enumerated, false)
+      assert.equal(basic.callsOf('workspace.readContext').length, 0)
+    } finally { await reopened.deactivate() }
   } finally { await close() }
 })

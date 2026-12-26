@@ -239,6 +239,7 @@ async function fixture() {
       if (state.failCreation) throw new Error('Создание не подтверждено.')
       return { worktreeId: 'tree1', branch: 'actual-branch', message: 'Готово.', promptDelivered: false }
     },
+    listOrcaProjects: async () => [{ id: 'repo', label: 'Repo' }],
     listWorktreeEnvironments: async () => [{ id: 'local', label: 'Эта Orca' }],
     listKnownWorktrees: async () => {
       if (state.availability === 'offline') throw new Error('Нет связи')

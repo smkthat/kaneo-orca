@@ -15,6 +15,7 @@ type Prompt = {
   project: ProjectRef;
   revision: string;
   orcaId: string;
+  choiceKey: string;
 };
 
 function Question({ prompt, answer, saving }: {
@@ -62,8 +63,7 @@ export function useWorkspaceNavigation(
   const [generation, setGeneration] = useState(0);
   const pending = useRef<AbortController | null>(null);
   const epoch = useRef<number | undefined>(undefined);
-  const manual = useRef(false);
-  const answerOnce = useRef<{ revision: string; follow: boolean } | undefined>(undefined);
+  const answerOnce = useRef<{ choiceKey: string; follow: boolean } | undefined>(undefined);
   const invalidate = useCallback(() => {
     pending.current?.abort();
     setPrompt(undefined);
@@ -73,7 +73,6 @@ export function useWorkspaceNavigation(
   useEffect(() => {
     const subscription = window.orca?.plugin?.on("workflow.changed", ({ focusEpoch }) => {
       if (epoch.current !== undefined && focusEpoch < epoch.current) return;
-      if (focusEpoch !== epoch.current) manual.current = false;
       epoch.current = focusEpoch;
       invalidate();
     });
@@ -102,9 +101,8 @@ export function useWorkspaceNavigation(
       }
       const snapshot: FocusSnapshot = await request("workspaceContext", undefined, { signal, timeoutMs: 110000 });
       if (signal.aborted || (epoch.current !== undefined && epoch.current > snapshot.focusEpoch)) return;
-      if (epoch.current !== undefined && epoch.current !== snapshot.focusEpoch) manual.current = false;
       epoch.current = snapshot.focusEpoch;
-      if (manual.current) return;
+      if (current && snapshot.manualProjectId === current) return;
       const { match, revision } = snapshot;
       if (match.kind === "ambiguous") {
         setWarning("Подходят несколько проектов. Выберите проект вручную.");
@@ -113,15 +111,17 @@ export function useWorkspaceNavigation(
       if (!("kaneoId" in match)) return;
       const project = projects.find(entry => entry.id === match.kaneoId);
       if (!project) return;
+      // Ignore transient invalidations when the live workspace and the proposed pair are unchanged.
+      const choiceKey = JSON.stringify([snapshot.selectionEpoch, match.kaneoId, match.orcaId, settings.revision]);
       if (match.kind === "confirmed") {
         if (current === project.id) return;
         const override = projectMode(settings.overrides, project.id);
         const mode = override === "inherit" ? settings.mode : override;
-        const once = answerOnce.current?.revision === revision ? answerOnce.current : undefined;
+        const once = answerOnce.current?.choiceKey === choiceKey ? answerOnce.current : undefined;
         if (mode === "stay" || (once && !once.follow)) return;
         if (mode === "follow" || once?.follow) return navigate(project.id, signal);
       }
-      setPrompt({ kind: match.kind, project, revision, orcaId: match.orcaId });
+      setPrompt({ kind: match.kind, project, revision, choiceKey, orcaId: match.orcaId });
     }
 
     if (!saving) void read().catch((cause) => {
@@ -157,14 +157,13 @@ export function useWorkspaceNavigation(
     } else if (remember) {
       void save({ kind: "override", projectId: project.id, mode: yes ? "follow" : "stay" });
     } else {
-      answerOnce.current = { revision, follow: yes };
+      answerOnce.current = { choiceKey: prompt.choiceKey, follow: yes };
       invalidate();
     }
   }
 
   return {
     manual() {
-      manual.current = true;
       setError("");
       invalidate();
     },

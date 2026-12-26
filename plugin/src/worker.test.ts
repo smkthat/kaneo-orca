@@ -1,4 +1,5 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import * as hostCli from './chat.ts'
 import * as main from './worker.ts'
 
 test('disconnect cancels a pending project lookup before the board request', async () => {
@@ -70,7 +71,9 @@ test('сохраняет ключ только в Secrets, не раскрыва
 
 test('scopes project links to an account, validates patterns and allows removal', async () => {
   const host = mockHost()
-  const worker = await mountWorker(main, {host})
+  const worker = await mountWorker({ default: orca => main.registerHandlers(orca, {
+    ...hostCli, listOrcaProjects: async () => [{ id: 'repo:project', label: 'Project' }],
+  }) }, { host })
   const originalFetch = globalThis.fetch
   let userId = 'demo'
   const config = { apiUrl: 'https://demo.invalid', webUrl: 'https://demo.invalid', apiKey: 'fixture-token' }

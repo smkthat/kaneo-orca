@@ -364,6 +364,7 @@ function TaskDesk({
   }
 
   function openLinkedTask(nextProject: string, id: string) {
+    if (navigation.pinned && nextProject !== projectId) return false;
     setQuery("");
     setMine(false);
     if (nextProject !== projectId) void loadTasks(nextProject, true, id);
@@ -371,6 +372,7 @@ function TaskDesk({
       setHeadingFocusId(id);
       showTask(id, rows);
     }
+    return true;
   }
 
   const search = query.trim().toLocaleLowerCase();

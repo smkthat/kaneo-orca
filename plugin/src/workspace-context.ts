@@ -39,7 +39,11 @@ export function resolveProject(input: {
   if (linked.length > 1) return { kind: 'ambiguous' }
   if (linked.length) {
     const { kaneoId } = linked[0]
-    return projects.some(row => row.id === kaneoId) ? { kind: 'confirmed', kaneoId, orcaId } : { kind: 'none' }
+    const entries = projects.filter(row => row.id === kaneoId)
+    if (entries.length > 1 || links.some(link => link.kaneoId === kaneoId && link.orcaId !== orcaId)) {
+      return { kind: 'ambiguous' }
+    }
+    return entries.length ? { kind: 'confirmed', kaneoId, orcaId } : { kind: 'none' }
   }
   if (!input.complete) return { kind: 'none' }
   const name = groups.find(group => group.id === orcaId)?.displayName
@@ -48,6 +52,7 @@ export function resolveProject(input: {
   if (!targets.length) return { kind: 'none' }
   if (targets.length !== 1 || groups.filter(group => group.displayName === name).length !== 1) return { kind: 'ambiguous' }
   const kaneoId = targets[0].id
+  if (projects.filter(row => row.id === kaneoId).length !== 1) return { kind: 'ambiguous' }
   return links.some(row => row.kaneoId === kaneoId) ? { kind: 'none' } : { kind: 'proposal', kaneoId, orcaId }
 }
 
@@ -55,7 +60,15 @@ export function resolveProject(input: {
 export function createFocus(orca: OrcaWorkerApi, inventory: typeof localInventory) {
   let epoch = 0
   let last: string | null | undefined
+  let verified: string | null | undefined
+  let selectionEpoch = 0
   let pending = new AbortController()
+
+  /** A delayed event can invalidate a request, but only a live read can end manual selection. */
+  function confirm(id: string | null) {
+    if (verified !== undefined && verified !== id) selectionEpoch++
+    verified = last = id
+  }
 
   function changed(id: string | null) {
     if (last === id) return
@@ -66,9 +79,20 @@ export function createFocus(orca: OrcaWorkerApi, inventory: typeof localInventor
     orca.panels.post('workflow.changed', { focusEpoch: epoch })
   }
 
-  const supported = orca.grantedCapabilities.includes('workspace:read') &&
-    ['workspace.readContext', 'workspace.list', 'project.list'].every(method => orca.host.has(method))
-  if (supported) orca.events.on('workspace.changed', ({ context }) => changed(context?.workspaceId ?? null))
+  const supported = orca.grantedCapabilities?.includes('workspace:read') &&
+    ['workspace.readContext', 'workspace.list', 'project.list'].every(method => orca.host?.has?.(method))
+  if (supported) orca.events.on('workspace.changed', async ({ context }) => {
+    const id = context?.workspaceId ?? null
+    if (last === id) return
+    changed(id)
+    const { signal } = pending
+    try {
+      const current = await orca.host.call('workspace.readContext', undefined, { signal })
+      if (!signal.aborted) confirm(current?.workspaceId ?? null)
+    } catch {
+      // The next panel read will retry the live check. An event alone cannot establish identity.
+    }
+  })
 
   /** Treat the event as an invalidation and always verify the live selection. */
   async function read(request: AbortSignal) {
@@ -79,9 +103,7 @@ export function createFocus(orca: OrcaWorkerApi, inventory: typeof localInventor
     try {
       const id = (await context())?.workspaceId ?? null
       signal.throwIfAborted()
-      if (last === undefined) last = id
-      if (last !== id) changed(id)
-      signal.throwIfAborted()
+      confirm(id)
       if (!id) return empty
       const [workspaces, repos, cli] = await Promise.all([
         orca.host.call('workspace.list', undefined, { signal }),
@@ -91,7 +113,10 @@ export function createFocus(orca: OrcaWorkerApi, inventory: typeof localInventor
       signal.throwIfAborted()
       const current = (await context())?.workspaceId ?? null
       signal.throwIfAborted()
-      if (current !== id) changed(current)
+      if (current !== id) {
+        changed(current)
+        confirm(current)
+      }
       signal.throwIfAborted()
       if (workspaces.truncated || repos.truncated) return empty
       const tree = identifyLocal(id, workspaces.workspaces, repos.projects, cli)
@@ -102,5 +127,5 @@ export function createFocus(orca: OrcaWorkerApi, inventory: typeof localInventor
     }
   }
 
-  return { read, epoch: () => epoch }
+  return { read, epoch: () => epoch, selectionEpoch: () => selectionEpoch }
 }

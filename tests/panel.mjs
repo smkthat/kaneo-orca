@@ -86,6 +86,18 @@ async function checkChat(page) {
   for (let i = 0; i < excerpt.length; i++) await source.press("Shift+ArrowRight");
   await button(page, "Добавить выделенное").click();
   assert.equal(await preview.textContent(), expectedMessage);
+  if (page.viewportSize().width === 1180) {
+    await button(page, "Настройки").click();
+    await page.getByRole("tab", { name: "Привязки проектов" }).click();
+    await button(page, "Изменить привязку Сервис").click();
+    await page.getByRole("combobox", { name: "Проект Orca" }).click();
+    await page.getByRole("option", { name: "Сервис" }).click();
+    await button(page, "Сохранить").click();
+    await button(page, "Сохранить").waitFor({ state: "hidden" });
+    await button(page, "К задачам").click();
+    await start.click();
+    assert.equal(await preview.textContent(), expectedMessage);
+  }
   await button(page, "К списку задач").click();
 
   await openTask(page, "Разобрать отзывы");
@@ -377,6 +389,11 @@ async function checkWorkspace(browser, width) {
   await project.getByText("Сервис").waitFor();
   await button(page, "Закрепить проект").click();
   await button(page, "Открепить проект").waitFor();
+  if (width > 740) {
+    await page.getByText("Задача другого проекта").click();
+    await page.getByText(/Сначала открепите проект/).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.fixture.manual), ["p"]);
+  }
   await focus("none");
   await focus("confirmed");
   await openTask(page, "Проверить сборку");
@@ -433,6 +450,11 @@ async function checkWorkflowSettings(browser, pin) {
   await button(page, "Остаться").click();
   await button(page, "Остаться").waitFor({ state: "hidden" });
   assert.deepEqual(await page.evaluate(() => window.fixture.preferences.overrides), {});
+  const count = await page.evaluate(() => window.fixture.snapshots);
+  await page.evaluate(() => window.fixture.lateEvent());
+  await page.waitForFunction(count => window.fixture.snapshots > count, count);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await button(page, "Остаться").count(), 0);
   await focus("proposal");
   await page.getByText("Больше не предлагать").click();
   await button(page, "Не сейчас").click();
@@ -472,8 +494,78 @@ async function checkWorkflowSettings(browser, pin) {
   await page.close();
 }
 
+/** A hidden draft with an unknown receipt still owns the board until the user checks it. */
+async function checkUnconfirmedNavigation(browser) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 860 } });
+  page.setDefaultTimeout(5000);
+  await page.route("**/*", servePanel);
+  await page.addInitScript(installOrca, { workspace: true });
+  await page.goto(origin);
+  const start = button(page, "Отправить в чат");
+  await openTask(page, "Проверить сборку");
+  await start.click();
+  await page.getByRole("combobox", { name: "Чат Orca" }).click();
+  await page.getByRole("option", { name: "Ведение проекта" }).click();
+  await page.getByRole("textbox", { name: "Что сделать по задаче?" }).fill(instruction);
+  await page.evaluate(() => {
+    window.fixture.unknown = true;
+    window.fixture.preferences.mode = "follow";
+  });
+  await button(page, "Отправить").click();
+  await button(page, "Я проверил чат").waitFor();
+  await button(page, "К списку задач").click();
+  await page.evaluate(() => window.fixture.focus("confirmed"));
+  await openTask(page, "Проверить сборку");
+  await start.click();
+  await button(page, "Я проверил чат").click();
+  assert.deepEqual(await page.evaluate(() => window.fixture.loaded), ["p"]);
+  await button(page, "Отмена").click();
+  await page.locator(".task-pane").getByRole("combobox", { name: "Проект", exact: true })
+    .getByText("Планирование").waitFor();
+  assert.equal(await page.evaluate(() => window.fixture.sent.length), 1);
+  assert.deepEqual(await page.evaluate(() => window.fixture.unexpected), []);
+  await page.close();
+}
+
+/** Clipboard and simulated creation must agree before and after reopening the panel. */
+async function checkBranchTemplates(browser) {
+  for (const [manual, pattern, expected] of [
+    [null, "kaneo/{number}", "kaneo/1"],
+    ["", "kaneo/{number}", "kaneo/1"],
+    ["", "", "task/app-1"],
+    ["custom/{id}", "kaneo/{number}", "custom/app-1"],
+  ]) {
+    const page = await browser.newPage({ viewport: { width: 1100, height: 900 }, reducedMotion: "reduce" });
+    page.setDefaultTimeout(5000);
+    await page.route("**/*", servePanel);
+    await page.addInitScript(installOrca, { manual, pattern });
+    await page.goto(origin);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt) await page.reload();
+      await openTask(page, "Проверить сборку");
+      await page.evaluate(() => { window.fixture.repoAvailable = true; });
+      await button(page, "Скопировать имя ветки").click();
+      await page.waitForFunction(() => window.fixture.copied);
+      assert.equal(await page.evaluate(() => window.fixture.copied), expected);
+      await button(page, "Создать рабочее дерево").click();
+      if (manual === null) {
+        const card = page.getByRole("region", { name: "Карточка задачи" });
+        await card.getByRole("combobox", { name: "Проект", exact: true }).click();
+        await page.getByRole("option", { name: "Сервис" }).click();
+      }
+      await button(page, "Создать").click();
+      await page.waitForFunction(() => window.fixture.trees.length);
+      assert.deepEqual(await page.evaluate(() => window.fixture.trees.map(row => row.branch)), [expected]);
+      assert.deepEqual(await page.evaluate(() => window.fixture.unexpected), []);
+    }
+    await page.close();
+  }
+}
+
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
+  await checkUnconfirmedNavigation(browser);
+  await checkBranchTemplates(browser);
   for (const pin of ["q", "unavailable"]) await checkWorkflowSettings(browser, pin);
   for (const width of [320, 1180]) await checkWorkspace(browser, width);
   await checkLabelLayout(browser);

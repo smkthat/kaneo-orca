@@ -109,6 +109,10 @@ project-wide task relations, the list stays flat.
 select **Добавить привязку** (+), choose **Проект Kaneo** and **Проект Orca**
 and select **Сохранить**. To edit a pair, select **Изменить** and choose
 the Orca project again. To remove it, select **Удалить ручную привязку**.
+The Orca picker lists Git projects from the local Orca environment.
+The worker checks the project again before saving. For paired servers,
+choose the project in the action form instead.
+
 If another panel changes the list while you edit, review the refreshed
 list before saving again. Your edits stay in the form.
 
@@ -167,7 +171,8 @@ immediately. A manual project selection lasts until the workspace changes.
 
 Use **Закрепить проект** to keep a board open across workspace changes
 and restarts. Select **Открепить проект** to resume the switching policy,
-including when the pinned project becomes unavailable. Workspace changes
+including when the pinned project becomes unavailable. Unpin the board
+before following a task link to another project. Workspace changes
 leave open settings and action forms in place. Switching projects never
 sends a message, starts an agent or creates a worktree.
 

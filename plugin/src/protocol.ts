@@ -74,7 +74,8 @@ export type WorkflowChange =
 export type TreeRef = { environment: string; hostId: string; projectId: string; id: string }
 export type ProjectMatch = { kind: 'none' | 'ambiguous' } | ({ kind: 'confirmed' | 'proposal' } & ProjectPair)
 export type FocusSnapshot = {
-  revision: string; focusEpoch: number; tree: TreeRef | null; complete: boolean; match: ProjectMatch
+  revision: string; focusEpoch: number; selectionEpoch: number; manualProjectId: string
+  tree: TreeRef | null; complete: boolean; match: ProjectMatch
 }
 export type WorkspaceChoice = ProjectPair & { revision: string; action: 'confirm' | 'dismiss' | 'hide' }
 type Selection = { projectId: string }

@@ -24,6 +24,12 @@ export function registerTaskWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
   const focus = createFocus(orca, cli.localInventory)
   const dismissed = new Set<string>()
   let linksVersion = 0
+  let manual: { connectionId: string; epoch: number; projectId: string } | undefined
+
+  /** Keep a manual override alive across panel mounts within this worker session. */
+  function rememberManual(config: C, projectId: string, epoch: number) {
+    manual = { connectionId: config.connectionId, projectId, epoch }
+  }
 
   const notify = () => orca.panels.post('workflow.changed', { focusEpoch: focus.epoch() })
   const prefs = (config: C) => preferences(orca.storage, account(config), config.connectionId)
@@ -58,6 +64,10 @@ export function registerTaskWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     await verifyProject(config, kaneoId)
     if (typeof orcaId !== 'string' || !orcaId.trim() || orcaId.length > 2000 || typeof input.pattern !== 'string') {
       throw new Error('Проверьте проект Orca и шаблон ветки.')
+    }
+    const choices = await cli.listOrcaProjects('local')
+    if (choices.filter(project => project.id === orcaId).length !== 1) {
+      throw new Error('Выберите доступный локальный проект Orca.')
     }
     const pattern = input.pattern.trim().replace('<id>', '{id}')
     const parts = pattern.split('{id}')
@@ -105,8 +115,12 @@ export function registerTaskWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
       dismissed.has(revision(account(config), candidate.kaneoId, candidate.orcaId))
     )
     const match = candidate && !hidden ? candidate : { kind: 'none' as const }
+    const selectionEpoch = focus.selectionEpoch()
+    const manualProjectId = manual?.connectionId === config.connectionId && manual.epoch === selectionEpoch
+      ? manual.projectId : ''
     // Only opaque identifiers cross the bridge. CLI tree IDs can contain local paths.
     return {
+      selectionEpoch, manualProjectId,
       tree: tree && { ...tree, id: revision(tree.id) }, match, complete, focusEpoch: active.focusEpoch,
       revision: revision(saved.revision, settings.revision, active.focusEpoch, tree, match, complete,
         entries.find(project => 'kaneoId' in match && project.id === match.kaneoId)?.name),
@@ -137,5 +151,5 @@ export function registerTaskWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     return saved
   }))
 
-  return { linksFor }
+  return { linksFor, rememberManual, selectionEpoch: focus.selectionEpoch }
 }

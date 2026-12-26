@@ -120,8 +120,8 @@ export async function localInventory() {
 
 export async function listOrcaProjects(environment: string): Promise<Choice[]> {
   const response = await run(['project', 'list'], 1024 * 1024, 10000, environment)
-  if (!response.ok || !Array.isArray(response.result?.projects)) throw new Error('Не удалось получить проекты Orca.')
-  return rows(response, 'projects').flatMap(row => {
+  if (!completeProjectCatalog(response)) throw new Error('Не удалось получить полный список локальных проектов Orca.')
+  return rows(response, 'projects').filter(row => row.kind === 'git').flatMap(row => {
     const id = str(row.id)
     return id ? [{ id, label: str(row.displayName) || id }] : []
   })

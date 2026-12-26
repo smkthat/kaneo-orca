@@ -119,19 +119,9 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
 
   orca.panels.handle('orcaProjects', async () => {
     await requireConnection()
-    const environments = await listWorktreeEnvironments()
-    const available = await Promise.allSettled(environments.map(row => listOrcaProjects(row.id)))
-    const projectsById = new Map<string, { id: string; label: string }>()
-    for (const result of available) {
-      if (result.status === 'fulfilled') {
-        for (const project of result.value) {
-          if (!projectsById.has(project.id)) projectsById.set(project.id, project)
-        }
-      }
-    }
-    if (!available.some(result => result.status === 'fulfilled')) throw new Error('Не удалось получить проекты Orca.')
-    return { ...(available.some(row => row.status === 'rejected') ? { warning: 'Доступны не все проекты Orca.' } : {}),
-      projects: [...projectsById.values()].sort((a, b) => a.label.localeCompare(b.label)) }
+    // Persisted links have no remote environment field. Never mix paired-server IDs into this list.
+    const entries = await listOrcaProjects('local')
+    return { projects: entries.sort((a, b) => a.label.localeCompare(b.label)) }
   })
 
   const pendingWorktrees = new Set<string>()
@@ -254,10 +244,12 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
     return { projects: result, ...(warning ? { warning } : {}) }
   })
   orca.panels.handle('selectProject', input => change(async () => {
+    const epoch = workflow.selectionEpoch()
     const config = await requireConnection()
     const project = await findProject(config, requiredText(input?.projectId,'Проект'))
     const next = {...config, projectId: project.id}
     await orca.secrets.set(secretName, JSON.stringify(next))
+    workflow.rememberManual(config, project.id, epoch)
     return publicState(next)
   }))
   orca.panels.handle('tasks', async (input, request) => {

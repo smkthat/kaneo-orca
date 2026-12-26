@@ -1,5 +1,5 @@
 // Run in a fresh tab before the panel starts, without a live Orca or Kaneo.
-export function installOrca({ partial = false, rows, workspace = false, pin = "", theme = "dark" } = {}) {
+export function installOrca({ partial = false, rows, workspace = false, pin = "", theme = "dark", manual = "feature/{id}", pattern = "kaneo/{number}" } = {}) {
   const project = {
     id: "p",
     name: "Сервис",
@@ -28,7 +28,7 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
     { id: "todo", name: "В очереди", position: 0, icon: null, isFinal: false },
     { id: "done", name: "Готово", position: 1, icon: null, isFinal: true },
   ];
-  let link = partial ? null : { kaneoId: "p", orcaId: "repo", pattern: "feature/{id}" };
+  let link = partial || manual === null ? null : { kaneoId: "p", orcaId: "repo", pattern: manual };
   const repo = { id: "repo", label: "Сервис" };
   const other = { id: "other", label: "Чужой проект" };
   const chats = [{ id: "chat", label: "Ведение проекта" }];
@@ -36,15 +36,23 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
   const handlers = new Map();
   const preferences = { mode: "ask", overrides: {}, pin, dismissed: [], revision: "0" };
   let epoch = 0;
+  let selectionEpoch = 0;
+  let manualProjectId = "";
   let match = { kind: "none" };
   let revision = 0;
   const fixture = {
     manual: [],
     loaded: [],
+    snapshots: 0,
     conflict() { revision++; },
     preferences,
+    lateEvent() {
+      handlers.get("workflow.changed")?.({ focusEpoch: ++epoch });
+    },
     focus(kind) {
-      match = kind === "none" ? { kind } : { kind, kaneoId: "q", orcaId: "plan" };
+      manualProjectId = "";
+      selectionEpoch++;
+      match = kind === "none" || kind === "ambiguous" ? { kind } : { kind, kaneoId: "q", orcaId: "plan" };
       handlers.get("workflow.changed")?.({ focusEpoch: ++epoch });
     },
     sent: [],
@@ -94,12 +102,14 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
             return structuredClone(preferences);
           }
           case "workspaceContext":
-            return { match, focusEpoch: epoch, revision: String(epoch), complete: true, tree: null };
+            fixture.snapshots++;
+            return { match, selectionEpoch, manualProjectId, focusEpoch: epoch, revision: String(epoch), complete: true, tree: null };
           case "workspaceChoice":
             if (input.action === "hide") preferences.dismissed = [{ kaneoId: "q", orcaId: "plan" }];
             fixture.focus(input.action === "confirm" ? "confirmed" : "none");
             return { links: link ? [link] : [], revision: String(++revision) };
           case "selectProject":
+            manualProjectId = input.projectId;
             fixture.manual.push(input.projectId);
             return { projectId: input.projectId };
           case "projects":
@@ -127,7 +137,10 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
               },
             };
           case "taskSupplement":
-            return { activity: [], references: [] };
+            return { activity: [], references: workspace && input.projectId === "p" ? [{
+              id: "ref", key: "PLAN-2", projectId: "q", kind: "related", taskId: "t2", title: "Задача другого проекта",
+              completed: false, assigned: false, assignee: "", status: "todo",
+            }] : [] };
           case "linkedTrees":
             return {
               trees: fixture.trees
@@ -152,7 +165,7 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
             link = null;
             return { links: [], revision: String(++revision) };
           case "branchPattern":
-            return { pattern: "kaneo/{number}", manual: link?.pattern };
+            return { pattern, manual: link?.pattern };
           case "chats":
             return { supported: true, groups: [{ ...repo, chats }] };
           case "sendChat":
