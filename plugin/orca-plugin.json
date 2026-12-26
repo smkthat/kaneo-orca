@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "kaneo",
   "name": "Kaneo",
-  "version": "0.2.0",
-  "description": "Задачи Kaneo в Orca и отправка контекста в выбранный чат.",
+  "version": "0.3.0",
+  "description": "Просмотр задач Kaneo, поручения в выбранный чат и рабочие деревья Orca.",
   "engines": {
     "orca": ">=1.4.282"
   },

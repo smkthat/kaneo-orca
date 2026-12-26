@@ -277,7 +277,8 @@ function ProjectLinks() {
         </IconButton>
       </div>
       <p className="text-xs leading-relaxed text-muted-foreground">
-        Проекты с одинаковыми названиями связываются автоматически. Ручная привязка имеет приоритет.
+        Автоматическая привязка работает при единственном совпадении названия в обеих системах.
+        Ручная привязка имеет приоритет.
       </p>
       {!orca.length && <Status>В Orca пока нет проектов.</Status>}
       {rows.length ? (
@@ -295,7 +296,11 @@ function ProjectLinks() {
                       auto
                     </Badge>
                   )}
-                  <code className="break-all text-xs text-muted-foreground">{link.pattern}</code>
+                  <code className="break-all text-xs text-muted-foreground">
+                    {links.some((row) => row.kaneoId === project.id)
+                      ? link.pattern
+                      : "Шаблон Kaneo или task/{id}"}
+                  </code>
                 </div>
               </div>
               <Button

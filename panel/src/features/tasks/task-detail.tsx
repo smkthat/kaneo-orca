@@ -6,6 +6,8 @@ import type { ProjectRef, TaskCard, TaskColumn, TaskRow } from "../../../../plug
 import { IconButton, Status } from "../../app/controls";
 import { describeError, httpUrl, request } from "../../integration/orca/bridge";
 import { ChatForm } from "../chat/chat-form";
+import { useTaskDraft } from "../chat/task-drafts";
+import { PendingTreeMessage } from "../worktree/pending-message";
 import { WorktreeForm } from "../worktree/worktree-form";
 import {
   columnIcon,
@@ -29,25 +31,27 @@ const dueDateFormatter = new Intl.DateTimeFormat("ru", {
 });
 
 export function TaskDetail({
+  draftScope,
   taskId,
   projectId,
   projects,
-  column,
   columns,
   rows,
   onOpenTask,
+  onLoaded,
   mobileOpen,
   focusHeading = false,
   openingLinkedTask = false,
   onBack,
 }: {
+  draftScope: string;
   taskId: string;
   projectId: string;
   projects: ProjectRef[];
-  column?: TaskColumn;
   columns: TaskColumn[];
   rows: TaskRow[];
   onOpenTask: (projectId: string, taskId: string) => void;
+  onLoaded: (task: TaskCard) => void;
   mobileOpen: boolean;
   focusHeading?: boolean;
   openingLinkedTask?: boolean;
@@ -57,6 +61,13 @@ export function TaskDetail({
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [action, setAction] = useState<"chat" | "worktree">();
+  const { pendingMessage, clear: clearPrompt } = useTaskDraft(
+    draftScope,
+    projectId,
+    taskId,
+    "worktree",
+  );
+  const [treeRevision, setTreeRevision] = useState(0);
   const [feedback, setFeedback] = useState("");
   const [headerFeedback, setHeaderFeedback] = useState("");
   const formArea = useRef<HTMLDivElement>(null);
@@ -79,18 +90,21 @@ export function TaskDetail({
 
   useEffect(() => {
     if (!taskId) return;
-    let active = true;
-    request("detail", { taskId, projectId })
+    const controller = new AbortController();
+    request("detail", { taskId, projectId }, { signal: controller.signal, timeoutMs: 45000 })
       .then(({ task }) => {
-        if (active) setTask(task);
+        if (controller.signal.aborted) return;
+        setTask(task);
+        onLoaded(task);
       })
       .catch((error) => {
-        if (active) setError(describeError(error, "Не удалось загрузить задачу."));
+        if (!controller.signal.aborted)
+          setError(describeError(error, "Не удалось загрузить задачу."));
       });
     return () => {
-      active = false;
+      controller.abort();
     };
-  }, [taskId, projectId, attempt]);
+  }, [taskId, projectId, attempt, onLoaded]);
 
   useEffect(() => {
     if (action) formArea.current?.focus();
@@ -115,8 +129,12 @@ export function TaskDetail({
   }
 
   const project = projects.find(({ id }) => id === projectId);
-  const statusName = column?.name || task?.statusName || task?.status || "Без статуса";
-  const statusColumn = column ?? {
+  const currentColumn = columns.find(({ id }) => id === task?.status);
+  const statusName =
+    task?.statusName && task.statusName !== task.status
+      ? task.statusName
+      : currentColumn?.name || task?.status || "Без статуса";
+  const statusColumn = currentColumn ?? {
     id: task?.status ?? "",
     name: statusName,
     icon: null,
@@ -127,10 +145,11 @@ export function TaskDetail({
   const labels =
     task?.labelDetails ?? task?.labels.map((name) => ({ id: name, name, color: "" })) ?? [];
   function close(message = "") {
+    if (action === "worktree" && message) setTreeRevision((value) => value + 1);
     setAction(undefined);
     setFeedback(message);
     const trigger = action === "chat" ? chatButton : treeButton;
-    requestAnimationFrame(() => trigger.current?.focus());
+    requestAnimationFrame(() => (trigger.current ?? chatButton.current)?.focus());
   }
 
   return (
@@ -193,20 +212,26 @@ export function TaskDetail({
                 <time dateTime={task.dueDate ?? undefined}>{dueDateFormatter.format(dueDate)}</time>
               </span>
             )}
-            <span className={cn(detailChip, "h-auto min-h-8 py-1")}>
-              {labels.length > 0 ? (
-                <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-                  {labels.map((label) => (
-                    <TaskLabel key={label.id} label={label} />
-                  ))}
-                </span>
-              ) : (
-                <>
-                  <Tag aria-hidden className="text-muted-foreground" />
-                  <span className="truncate text-muted-foreground">Метки</span>
-                </>
-              )}
-            </span>
+            {task.labelsUnavailable ? (
+              <span role="status" className="text-xs text-muted-foreground">
+                Метки недоступны
+              </span>
+            ) : (
+              <span className={cn(detailChip, "h-auto min-h-8 py-1")}>
+                {labels.length > 0 ? (
+                  <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                    {labels.map((label) => (
+                      <TaskLabel key={label.id} label={label} />
+                    ))}
+                  </span>
+                ) : (
+                  <>
+                    <Tag aria-hidden className="text-muted-foreground" />
+                    <span className="truncate text-muted-foreground">Метки</span>
+                  </>
+                )}
+              </span>
+            )}
           </div>
           {task.description?.trim() ? (
             <div className="kaneo-tiptap-content">
@@ -223,6 +248,7 @@ export function TaskDetail({
           <TaskSections
             taskId={taskId}
             projectId={projectId}
+            treeRevision={treeRevision}
             rows={rows}
             columns={columns}
             onOpen={onOpenTask}
@@ -230,11 +256,14 @@ export function TaskDetail({
             actions={
               <div className="grid grid-cols-1 gap-2">
                 {action ? (
-                  <div ref={formArea} tabIndex={-1} className="outline-none">
+                  <div ref={formArea} tabIndex={-1} className="min-w-0 outline-none">
                     {action === "chat" ? (
-                      <ChatForm {...{ projectId, task, projects }} onClose={close} />
+                      <ChatForm {...{ draftScope, projectId, task, projects }} onClose={close} />
                     ) : (
-                      <WorktreeForm {...{ projectId, task, projects }} onClose={close} />
+                      <WorktreeForm
+                        {...{ draftScope, projectId, task, projects }}
+                        onClose={close}
+                      />
                     )}
                   </div>
                 ) : (
@@ -250,20 +279,32 @@ export function TaskDetail({
                     >
                       <MessageSquareShare />
                     </IconButton>
-                    <IconButton
-                      ref={treeButton}
-                      label="Создать рабочее дерево"
-                      variant="outline"
-                      onClick={() => {
-                        setFeedback("");
-                        setAction("worktree");
-                      }}
-                    >
-                      <GitBranch />
-                    </IconButton>
+                    {!pendingMessage && (
+                      <IconButton
+                        ref={treeButton}
+                        label="Создать рабочее дерево"
+                        variant="outline"
+                        onClick={() => {
+                          setFeedback("");
+                          setAction("worktree");
+                        }}
+                      >
+                        <GitBranch />
+                      </IconButton>
+                    )}
                   </div>
                 )}
-                {feedback && <Status>{feedback}</Status>}
+                {pendingMessage && !action && (
+                  <PendingTreeMessage
+                    {...pendingMessage}
+                    onClear={() => {
+                      clearPrompt();
+                      setFeedback("");
+                      requestAnimationFrame(() => treeButton.current?.focus());
+                    }}
+                  />
+                )}
+                {feedback && feedback !== pendingMessage?.notice && <Status>{feedback}</Status>}
               </div>
             }
           />

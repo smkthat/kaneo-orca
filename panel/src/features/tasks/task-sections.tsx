@@ -13,6 +13,7 @@ import type {
 } from "../../../../plugin/src/protocol";
 import { Status } from "../../app/controls";
 import { request } from "../../integration/orca/bridge";
+import { LinkedTrees } from "../worktree/linked-trees";
 import { TaskMarkdown } from "./task-markdown";
 import { columnIcon, TaskAssignee } from "./task-properties";
 
@@ -79,6 +80,7 @@ function Activity({
 
 export function TaskSections({
   taskId,
+  treeRevision,
   projectId,
   rows,
   columns,
@@ -87,6 +89,7 @@ export function TaskSections({
   actions,
 }: {
   taskId: string;
+  treeRevision: number;
   projectId: string;
   rows: TaskRow[];
   columns: TaskColumn[];
@@ -97,21 +100,18 @@ export function TaskSections({
   const [loaded, setLoaded] = useState<{ attempt: number; data: TaskSupplement }>();
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    let active = true;
-    request("taskSupplement", { taskId, projectId })
+    const controller = new AbortController();
+    request(
+      "taskSupplement",
+      { taskId, projectId },
+      { signal: controller.signal, timeoutMs: 60000 },
+    )
       .catch((): TaskSupplement => ({ references: null, activity: null }))
-      .then((result) => {
-        if (!active) return;
-        setLoaded((previous) => ({
-          attempt,
-          data: {
-            references: result.references ?? previous?.data.references ?? null,
-            activity: result.activity ?? previous?.data.activity ?? null,
-          },
-        }));
+      .then((data) => {
+        if (!controller.signal.aborted) setLoaded({ attempt, data });
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [taskId, projectId, attempt]);
 
@@ -228,9 +228,13 @@ export function TaskSections({
           )
         )}
       </section>
+      <LinkedTrees projectId={projectId} taskId={taskId} revision={treeRevision} />
       {actions}
       <section aria-label="Активность" className="border-t border-border/80 pt-4">
         <SectionHeader title="Активность" />
+        {data?.activityWarning && (
+          <Status retry={pending ? undefined : retry}>{data.activityWarning}</Status>
+        )}
         {!data?.activity ? (
           <Status retry={pending ? undefined : retry}>
             {pending ? "Загрузка комментариев и событий…" : "Не удалось загрузить активность."}
