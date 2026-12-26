@@ -270,3 +270,37 @@ test('retains the saved pin, links and integration pattern after a worker restar
     } finally { await reopened.deactivate() }
   } finally { await close() }
 })
+
+for (const returnToA of [false, true]) {
+  test('cancels the first A when concurrent reads precede events for ' + (returnToA ? 'A to B to A' : 'A to B'), async () => {
+    const { worker, state, context, close } = await fixture()
+    try {
+      const initial = await worker.request('workspaceContext')
+      const firstPost = worker.posts.length
+      let resume!: () => void
+      let ready!: () => void
+      const started = new Promise<void>(resolve => { ready = resolve })
+      const waiting = new Promise<void>(resolve => { resume = resolve })
+      state.inventory = async () => { ready(); await waiting; return inventory }
+      const late = worker.request('workspaceContext')
+      await started
+      state.inventory = async () => inventory
+      context.workspaceId = 'identity:b'
+      const second = await worker.request('workspaceContext')
+      await worker.emit('workspace.changed', { context })
+      if (returnToA) {
+        context.workspaceId = workspace.id
+        const final = await worker.request('workspaceContext')
+        await worker.emit('workspace.changed', { context })
+        assert.ok(final.tree)
+        assert.ok(final.selectionEpoch > second.selectionEpoch)
+      }
+      resume()
+      await assert.rejects(late)
+      assert.equal(second.tree, null)
+      assert.ok(second.focusEpoch > initial.focusEpoch)
+      assert.ok(second.selectionEpoch > initial.selectionEpoch)
+      assert.equal(worker.posts.slice(firstPost).filter(post => post.event === 'workflow.changed').length, returnToA ? 2 : 1)
+    } finally { await close() }
+  })
+}

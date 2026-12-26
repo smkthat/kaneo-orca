@@ -66,12 +66,15 @@ export function createFocus(orca: OrcaWorkerApi, inventory: typeof localInventor
 
   /** A delayed event can invalidate a request, but only a live read can end manual selection. */
   function confirm(id: string | null) {
-    if (verified !== undefined && verified !== id) selectionEpoch++
+    if (verified !== undefined && verified !== id) {
+      // A second panel can discover the move before the corresponding event.
+      if (last !== id) invalidate(id)
+      selectionEpoch++
+    }
     verified = last = id
   }
 
-  function changed(id: string | null) {
-    if (last === id) return
+  function invalidate(id: string | null) {
     last = id
     pending.abort()
     pending = new AbortController()
@@ -84,7 +87,7 @@ export function createFocus(orca: OrcaWorkerApi, inventory: typeof localInventor
   if (supported) orca.events.on('workspace.changed', async ({ context }) => {
     const id = context?.workspaceId ?? null
     if (last === id) return
-    changed(id)
+    invalidate(id)
     const { signal } = pending
     try {
       const current = await orca.host.call('workspace.readContext', undefined, { signal })
@@ -96,15 +99,18 @@ export function createFocus(orca: OrcaWorkerApi, inventory: typeof localInventor
 
   /** Treat the event as an invalidation and always verify the live selection. */
   async function read(request: AbortSignal) {
-    const signal = AbortSignal.any([request, pending.signal])
-    const empty = { tree: null, groups: [], focusEpoch: epoch, complete: false }
-    if (!supported) return empty
+    let signal = AbortSignal.any([request, pending.signal])
+    const empty = () => ({ tree: null, groups: [], focusEpoch: epoch, complete: false })
+    if (!supported) return empty()
     const context = () => orca.host.call('workspace.readContext', undefined, { signal })
     try {
       const id = (await context())?.workspaceId ?? null
       signal.throwIfAborted()
       confirm(id)
-      if (!id) return empty
+      // Only the read that discovered the move can continue in the new generation.
+      if (signal.aborted) signal = AbortSignal.any([request, pending.signal])
+      signal.throwIfAborted()
+      if (!id) return empty()
       const [workspaces, repos, cli] = await Promise.all([
         orca.host.call('workspace.list', undefined, { signal }),
         orca.host.call('project.list', undefined, { signal }),
@@ -114,16 +120,16 @@ export function createFocus(orca: OrcaWorkerApi, inventory: typeof localInventor
       const current = (await context())?.workspaceId ?? null
       signal.throwIfAborted()
       if (current !== id) {
-        changed(current)
+        invalidate(current)
         confirm(current)
       }
       signal.throwIfAborted()
-      if (workspaces.truncated || repos.truncated) return empty
+      if (workspaces.truncated || repos.truncated) return empty()
       const tree = identifyLocal(id, workspaces.workspaces, repos.projects, cli)
       return { tree, groups: cli.projects, focusEpoch: epoch, complete: !!tree }
     } catch {
       signal.throwIfAborted()
-      return empty
+      return empty()
     }
   }
 
