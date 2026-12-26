@@ -6,7 +6,7 @@ import type { TaskRow } from "../../../../plugin/src/protocol";
 import { PriorityGlyph, priorityName, TaskAssignee, TaskLabel } from "./task-properties";
 
 const labelClass =
-  "inline-flex h-5.5 min-w-0 max-w-20 items-center rounded-md border border-chip-border px-1.5 text-xs text-chip-foreground";
+  "inline-flex h-5.5 min-w-0 items-center rounded-md border border-chip-border px-1.5 text-xs text-chip-foreground";
 const labelSorter = new Intl.Collator("ru", { numeric: true, sensitivity: "base" });
 const dateFormatter = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short" });
 const fullDateFormatter = new Intl.DateTimeFormat("ru", { dateStyle: "long" });
@@ -90,53 +90,53 @@ export function ListTaskRow({
           {task.key}
         </span>
         <span className="flex min-w-0 flex-1 items-center gap-2">
-          <span
-            className="kaneo-task-row-title min-w-0 truncate text-sm leading-tight"
-            title={task.title}
-          >
-            {task.title}
-          </span>
-          {!!progress?.total && (
+          <span className="kaneo-task-summary flex min-w-0 max-w-max flex-1 items-center gap-2">
             <span
-              title={`Выполнено ${progress.completed} из ${progress.total} подзадач`}
-              className="kaneo-task-progress flex shrink-0 items-center gap-1 text-xs tabular-nums text-muted-foreground [&_svg]:size-3"
+              className="kaneo-task-row-title min-w-0 truncate text-sm leading-tight"
+              title={task.title}
             >
-              <SubtaskProgressGlyph completed={progress.completed} total={progress.total} />
-              {progress.completed}/{progress.total}
+              {task.title}
+            </span>
+            {!!progress?.total && (
+              <span
+                title={`Выполнено ${progress.completed} из ${progress.total} подзадач`}
+                className="kaneo-task-progress flex shrink-0 items-center gap-1 text-xs tabular-nums text-muted-foreground [&_svg]:size-3"
+              >
+                <SubtaskProgressGlyph completed={progress.completed} total={progress.total} />
+                {progress.completed}/{progress.total}
+              </span>
+            )}
+          </span>
+          {labels.length > 0 && (
+            <span
+              className="kaneo-task-labels ml-auto min-w-0 grid-flow-col items-center gap-1 overflow-hidden"
+              title={labels.map(({ name }) => name).join(", ")}
+            >
+              {labels.slice(0, 2).map((label) => (
+                <span className={labelClass} key={label.id}>
+                  <TaskLabel label={label} />
+                </span>
+              ))}
+              {labels.length > 2 && (
+                <span className={cn(labelClass, "min-w-max")}>+{labels.length - 2}</span>
+              )}
             </span>
           )}
         </span>
-        {labels.length > 0 && (
-          <span
-            className="kaneo-task-labels min-w-0 max-w-1/4 items-center gap-1 overflow-hidden"
-            title={labels.map(({ name }) => name).join(", ")}
-          >
-            {labels.slice(0, 2).map((label) => (
-              <span className={labelClass} key={label.id}>
-                <TaskLabel label={label} />
-              </span>
-            ))}
-            {labels.length > 2 && (
-              <span className={cn(labelClass, "shrink-0")}>+{labels.length - 2}</span>
+        {dueDate && (
+          <time
+            dateTime={task.dueDate ?? undefined}
+            title={fullDateFormatter.format(dueDate)}
+            className={cn(
+              labelClass,
+              "kaneo-task-due-date shrink-0 gap-1",
+              overdue && "font-medium text-due-overdue",
             )}
-          </span>
+          >
+            <Calendar aria-hidden="true" className={cn("size-3", !overdue && "text-chip-icon")} />
+            {dateFormatter.format(dueDate)}
+          </time>
         )}
-        <span className="kaneo-task-due-date w-20 shrink-0 items-center justify-end">
-          {dueDate && (
-            <time
-              dateTime={task.dueDate ?? undefined}
-              title={fullDateFormatter.format(dueDate)}
-              className={cn(
-                labelClass,
-                "max-w-full gap-1",
-                overdue && "font-medium text-due-overdue",
-              )}
-            >
-              <Calendar aria-hidden="true" className={cn("size-3", !overdue && "text-chip-icon")} />
-              {dateFormatter.format(dueDate)}
-            </time>
-          )}
-        </span>
         <span className="inline-flex shrink-0" title={assignee}>
           <TaskAssignee task={task} className="size-5.5 text-[9px]" />
           <span className="sr-only">{assignee}</span>

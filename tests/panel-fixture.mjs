@@ -1,5 +1,5 @@
 // Run in a fresh tab before the panel starts, without a live Orca or Kaneo.
-export function installOrca({ partial = false } = {}) {
+export function installOrca({ partial = false, rows } = {}) {
   const project = {
     id: "p",
     name: "Сервис",
@@ -7,11 +7,14 @@ export function installOrca({ partial = false } = {}) {
     workspaceId: "w",
     workspaceName: "Тест",
   };
-  const tasks = ["Проверить сборку", "Разобрать отзывы"].map((title, index) => ({
+  const taskRows = rows ?? [
+    { title: "Проверить сборку" },
+    { title: "Разобрать отзывы", mine: false, assignee: "Антон" },
+  ];
+  const tasks = taskRows.map((row, index) => ({
     id: "t" + (index + 1),
     number: index + 1,
     key: "APP-" + (index + 1),
-    title,
     status: "todo",
     statusName: "В очереди",
     mine: true,
@@ -19,6 +22,7 @@ export function installOrca({ partial = false } = {}) {
     assignee: "Ирина",
     labels: [],
     bucket: "tasks",
+    ...row,
   }));
   const columns = [
     { id: "todo", name: "В очереди", position: 0, icon: null, isFinal: false },

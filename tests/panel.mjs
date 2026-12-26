@@ -36,6 +36,37 @@ async function openTask(page, title) {
   await page.getByRole("heading", { name: title, exact: true }).waitFor();
 }
 
+async function checkTaskToolbar(page) {
+  const search = button(page, "Поиск задач");
+  const mine = button(page, "Мои задачи");
+  const ownTask = page.locator('[data-task-row="t1"]');
+  const otherTask = page.locator('[data-task-row="t2"]');
+  await ownTask.waitFor();
+  await search.focus();
+  const left = await search.boundingBox();
+  const right = await mine.boundingBox();
+  assert.ok(left.x + left.width <= right.x && left.y === right.y, "Search comes before My tasks");
+  await page.keyboard.press("Tab");
+  await mine.and(page.locator(":focus")).waitFor();
+
+  await search.click();
+  const input = page.getByRole("searchbox");
+  await input.fill("APP-2");
+  assert.deepEqual(await mine.boundingBox(), right, "Opening search keeps My tasks in place");
+  await ownTask.waitFor({ state: "hidden" });
+  await otherTask.waitFor();
+  await input.press("Escape");
+  await input.press("Escape");
+  await search.and(page.locator(":focus")).waitFor();
+  await mine.click();
+  assert.equal(await mine.getAttribute("aria-pressed"), "true");
+  await otherTask.waitFor({ state: "hidden" });
+  await ownTask.waitFor();
+  await mine.click();
+  assert.equal(await mine.getAttribute("aria-pressed"), "false");
+  await otherTask.waitFor();
+}
+
 async function checkChat(page) {
   await openTask(page, "Проверить сборку");
   const card = page.getByRole("region", { name: "Карточка задачи" });
@@ -248,8 +279,74 @@ async function checkProjectSelection(page, partial) {
   await page.waitForFunction(() => window.fixture.copied === "fix/app-1");
 }
 
+async function checkLabelLayout(browser) {
+  const page = await browser.newPage({ viewport: { width: 570, height: 480 } });
+  page.setDefaultTimeout(7500);
+  const task = {
+    title: "Подготовить обновление приложения для всех рабочих пространств",
+    labels: ["area:integrations", "area:tooling", "fix"],
+  };
+  const rows = [
+    task,
+    { ...task, dueDate: "2099-12-20" },
+    { ...task, title: "Обновление" },
+    { ...task, labels: ["area:integrations", "ci"], subtaskCounts: { completed: 3, total: 14 } },
+    { ...task, labels: [] },
+  ];
+  await page.route("**/*", servePanel);
+  await page.addInitScript(installOrca, { rows });
+  await page.goto(origin);
+  await page.locator('[data-task-row="t5"]').waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  const measure = () =>
+    page.locator("[data-task-row]").evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const labels = button.querySelector(".kaneo-task-labels");
+        const title = button.querySelector(".kaneo-task-row-title");
+        return {
+          width: labels?.clientWidth ?? 0,
+          clipped: Array.from(labels?.querySelectorAll(".truncate") ?? []).map(
+            (text) => text.scrollWidth > text.clientWidth,
+          ),
+          title: title.clientWidth,
+          due: !!button.querySelector("time")?.clientWidth,
+          overflow: button.scrollWidth > button.clientWidth,
+        };
+      }),
+    );
+  const [plain, dated, short, progress, unlabelled] = await measure();
+  await capture(page, "06_row_labels");
+  assert.ok(dated.due && !plain.due);
+  assert.ok(plain.width > dated.width);
+  assert.deepEqual(short.clipped, [false, false]);
+  assert.deepEqual(progress.clipped, [false, false]);
+  assert.ok(unlabelled.title > plain.title);
+  await page.getByText("+1", { exact: true }).first().waitFor();
+  for (const width of [320, 390, 544, 640, 740, 1100]) {
+    await page.setViewportSize({ width, height: 480 });
+    // The desktop detail response moves the first row to the completed group.
+    if (width > 740) {
+      await page
+        .locator(".task-pane section")
+        .filter({ has: page.locator("h2", { hasText: "Готово" }) })
+        .locator('[data-task-row="t1"]')
+        .waitFor();
+    }
+    const sizes = await measure();
+    assert.equal(sizes.length, rows.length);
+    assert.ok(
+      sizes.every((row) => row.title > 0 && !row.overflow),
+      "Row overflow at " + width,
+    );
+    if (width === 320) assert.equal(sizes[0].width, 0);
+    if (width === 740) assert.deepEqual(sizes[0].clipped, [false, false]);
+  }
+  await page.close();
+}
+
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
+  await checkLabelLayout(browser);
   for (const width of [320, 390, 1100]) {
     const page = await browser.newPage({ viewport: { width, height: 860 } });
     const errors = [];
@@ -258,6 +355,7 @@ try {
     await page.route("**/*", servePanel);
     await page.addInitScript(installOrca);
     await page.goto(origin);
+    await checkTaskToolbar(page);
     await checkChat(page);
     await checkWorktree(page);
     if (width === 1100) await checkProjectSelection(page, false);

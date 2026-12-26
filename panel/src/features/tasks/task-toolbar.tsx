@@ -127,7 +127,7 @@ export function TaskToolbar({
           <Settings2 aria-hidden="true" className="size-4" />
         </IconButton>
       </div>
-      <div className="flex min-h-10 items-center gap-1 border-b border-border/80 px-2 py-1 @max-[23rem]/task-pane:flex-wrap">
+      <div className="flex min-h-10 items-center gap-1 border-b border-border/80 px-2 @max-[23rem]/task-pane:flex-wrap @max-[23rem]/task-pane:py-1.5">
         <nav aria-label="Область задач" className={segmentedGroupClass}>
           {scopes.map(({ id, label }) => (
             <button
@@ -148,16 +148,8 @@ export function TaskToolbar({
           <span className="sr-only">Задач в списке: </span>
           {count}
         </span>
-        <IconButton
-          label="Мои задачи"
-          className={cn("ml-auto size-7", mine && "bg-accent text-foreground")}
-          aria-pressed={mine}
-          onClick={onMine}
-        >
-          <UserRound aria-hidden="true" className="size-4" />
-        </IconButton>
         {searchVisible ? (
-          <div className="relative w-44 min-w-0 @max-[23rem]/task-pane:basis-full">
+          <div className="relative ml-auto w-44 min-w-0 @max-[23rem]/task-pane:order-last @max-[23rem]/task-pane:basis-full">
             <Search
               aria-hidden="true"
               className="pointer-events-none absolute top-1/2 left-2.5 z-10 size-3.5 -translate-y-1/2 text-muted-foreground"
@@ -205,13 +197,25 @@ export function TaskToolbar({
           <IconButton
             ref={searchButtonRef}
             label="Поиск задач"
-            className="size-7"
+            className="ml-auto size-7"
             aria-expanded={false}
             onClick={openSearch}
           >
             <Search aria-hidden="true" className="size-4" />
           </IconButton>
         )}
+        <IconButton
+          label="Мои задачи"
+          className={cn(
+            "size-7",
+            searchVisible && "@max-[23rem]/task-pane:ml-auto",
+            mine && "bg-accent text-foreground",
+          )}
+          aria-pressed={mine}
+          onClick={onMine}
+        >
+          <UserRound aria-hidden="true" className="size-4" />
+        </IconButton>
       </div>
     </header>
   );
