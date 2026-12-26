@@ -1,13 +1,9 @@
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
-
-const exec = promisify(execFile)
-const cli = process.env.ORCA_CLI_COMMAND || (process.platform === 'darwin'
-  ? '/Applications/Orca.app/Contents/Resources/bin/orca' : 'orca')
+import { execute, run, type CliResponse } from './orca-cli.ts'
+import { chatReceipt, replayOnce, worktreeReceipt } from './orca-receipts.ts'
+import { worktreeReference } from './orca-reference.ts'
 
 type ChatTarget = { id: string; label: string; workspace: string; worktreeId: string; updatedAt: number }
 export type ChatGroup = { id: string; label: string; chats: { id: string; label: string }[] }
-type CliResponse = { ok?: boolean; result?: Record<string, unknown> }
 
 function rows(response: CliResponse | null, field: string): Record<string, unknown>[] {
   const values = response?.ok ? response.result?.[field] : null
@@ -16,15 +12,6 @@ function rows(response: CliResponse | null, field: string): Record<string, unkno
 
 function str(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
-}
-
-async function run(args: string[], maxBuffer = 1024 * 1024, timeout = 20_000, environment: string | null = 'local'): Promise<CliResponse> {
-  const { stdout } = await exec(cli, [...args, ...(environment ? ['--environment', environment] : []), '--json'], {
-    timeout,
-    maxBuffer,
-    windowsHide: true
-  })
-  return JSON.parse(stdout) as CliResponse
 }
 
 export async function listChats(): Promise<ChatTarget[]> {
@@ -91,25 +78,18 @@ export async function listChatGroups() {
 
 export async function supportsChatSend() {
   try {
-    const { stdout } = await exec(cli, ['agent', 'send', '--help'], { timeout: 5000 })
-    return /^orca agent send\s*$/m.test(stdout) || /Usage:\s+orca agent send\b/.test(stdout)
+    const { stdout } = await execute(['agent', 'send', '--help'], 1024 * 1024, 5000)
+    return /^(?:Usage:\s+)?orca(?:-ide|-dev)?(?:\.exe)? agent send(?:\s|$)/im.test(stdout.trim())
   } catch {
     return false
   }
 }
 
 export async function sendChat(id: string, message: string) {
-  try {
-    const response = await run(['agent', 'send', 'orca_session_id:' + id, message])
-    if (response.ok && response.result) return
-  } catch (error) {
-    let code: string | undefined
-    try { code = JSON.parse((error as { stdout?: string }).stdout || '').error?.code } catch {}
-    if (code === 'agent_send_refused' || code === 'agent_not_chat' || code === 'agent_not_found') {
-      throw new Error('Orca отклонила отправку. Проверьте, что чат доступен.')
-    }
-  }
-  throw new Error('Orca не подтвердила приём сообщения. Проверьте чат перед повторной отправкой.')
+  const args = ['agent', 'send', '--id=orca_session_id:' + id, '--text=' + message]
+  const response = await replayOnce(await run(args), { chatId: id }, requestId =>
+    run([...args, '--retry-request', requestId], 1024 * 1024, 10_000))
+  return chatReceipt(response, id)
 }
 
 type Choice = { id: string; label: string }
@@ -132,6 +112,23 @@ export async function listWorktreeEnvironments(): Promise<Choice[]> {
     const id = str(row.id)
     return id && id !== local.id ? [{ id, label: str(row.name) || str(row.displayName) || id }] : []
   })]
+}
+
+export async function listKnownWorktrees(environment: string) {
+  const response = await run(['worktree', 'list', '--limit', '1000'], 8 * 1024 * 1024, 10000, environment)
+  return knownWorktrees(response)
+}
+
+export function knownWorktrees(response: CliResponse) {
+  const result = response.result
+  if (!response.ok || !Array.isArray(result?.worktrees)) throw new Error('Не удалось получить рабочие деревья Orca.')
+  const trees = rows(response, 'worktrees').filter(row => str(row.id))
+    .map(row => ({ id: str(row.id), branch: str(row.branch) }))
+  const scope = result.hostScope as { omittedHostIds?: unknown[] } | undefined
+  const truncated = result.truncated === true || (result.worktrees.length >= 1000 && result.truncated !== false) || result.worktrees.length > trees.length ||
+    (typeof result.totalCount === 'number' && result.totalCount > trees.length) ||
+    Boolean(scope?.omittedHostIds?.length)
+  return { trees, truncated }
 }
 
 export async function listWorktreeOptions(environment: string) {
@@ -165,40 +162,36 @@ export async function listWorktreeOptions(environment: string) {
 export type CreateWorktreeOptions = {
   environment: string; setupId: string; name: string; branch: string; base: string;
   parent: string; note: string; setup: 'skip' | 'run' | 'inherit';
-  reference: string; source: string; agent: string; surface: '' | 'chat' | 'terminal';
+  source: string; agent: string; surface: '' | 'chat' | 'terminal';
   model: string; effort: string; prompt: string; activate: boolean
 }
 
 export function worktreeArgs(options: CreateWorktreeOptions): string[] {
   const args = ['worktree', 'create', '--project-host-setup', options.setupId, '--name', options.name,
-    '--setup', options.setup, '--reference', options.reference]
+    '--setup', options.setup]
   const add = (flag: string, value: string) => { if (value) args.push(flag, value) }
   add('--branch', options.branch)
   add('--base-branch', options.base)
-  add('--comment', options.note)
+  // Текст может начинаться с "--". Передаём его вместе с именем параметра.
+  if (options.note) args.push('--comment=' + options.note)
   if (options.parent) add('--parent-worktree', 'worktree:' + options.parent)
   else args.push('--no-parent')
-  if (options.source !== options.reference) add('--reference', options.source)
+  add('--reference', worktreeReference(options.source))
   if (options.agent) {
     add('--agent', options.agent)
     add('--surface', options.surface)
     add('--model', options.model)
     add('--effort', options.effort)
-    add('--prompt', options.prompt)
+    if (options.prompt) args.push('--prompt=' + options.prompt)
   }
   if (options.activate) args.push('--activate')
   return args
 }
 
 export async function createOrcaWorktree(options: CreateWorktreeOptions) {
-  try {
-    const result = await run(worktreeArgs(options), 1024 * 1024, 90_000, options.environment)
-    if (!result.ok || !result.result) throw new Error()
-    const worktree = result.result.worktree
-    const branchName = worktree && typeof worktree === 'object'
-      ? str((worktree as Record<string, unknown>).branch) : str(result.result.branch)
-    return { branch: branchName }
-  } catch {
-    throw new Error('Orca не подтвердила создание. Проверьте список worktree перед повтором.')
-  }
+  const args = worktreeArgs(options)
+  const first = await run(args, 1024 * 1024, 80_000, options.environment)
+  const response = await replayOnce(first, options.agent ? 'launch' : 'create', id =>
+    run([...args, '--retry-request', id], 1024 * 1024, 10_000, options.environment))
+  return worktreeReceipt(response, options)
 }

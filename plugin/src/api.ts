@@ -23,6 +23,7 @@ export type Task = {
   description: string | null
   labels: string[]
   labelDetails: TaskLabel[]
+  labelsUnavailable?: boolean
   assigneeImage: string | null
   subtaskCounts?: { completed: number; total: number }
   bucket: 'tasks' | 'backlog'
@@ -87,18 +88,27 @@ function nullableString(value: unknown): string | null {
   return value == null ? null : string(value)
 }
 
-function httpError(status: number): Error {
-  if (status === 401) return new Error('Kaneo отклонил API-ключ (401).')
-  if (status === 403) return new Error('Kaneo отказал в доступе. Проверьте ключ и права (403).')
-  if (status === 404) return new Error('Kaneo не нашёл запрошенный ресурс (404).')
-  if (status === 429) return new Error('Слишком много запросов к Kaneo. Повторите позже (429).')
-  return new Error('Ошибка API Kaneo (HTTP ' + status + ').')
+const httpMessages: Record<number, string> = {
+  401: 'Kaneo отклонил API-ключ (401).',
+  403: 'Kaneo отказал в доступе. Проверьте ключ и права (403).',
+  404: 'Kaneo не нашёл запрошенный ресурс (404).',
+  429: 'Слишком много запросов к Kaneo. Повторите позже (429).',
 }
 
-async function read(config: Config, route: string): Promise<unknown> {
+class KaneoHttpError extends Error {
+  readonly status: number
+  constructor(status: number) {
+    super(httpMessages[status] ?? 'Ошибка API Kaneo (HTTP ' + status + ').')
+    this.status = status
+  }
+}
+
+async function read(config: Config, route: string, signal?: AbortSignal): Promise<unknown> {
+  signal?.throwIfAborted()
   const endpoint = normalizeApiUrl(config.apiUrl) + route
   const key = config.apiKey.trim()
   if (!key || /\s/.test(key)) throw new Error('Введите корректный API-ключ Kaneo.')
+  const timeout = AbortSignal.timeout(15_000)
   let response: Response
   try {
     response = await fetch(endpoint, {
@@ -107,17 +117,22 @@ async function read(config: Config, route: string): Promise<unknown> {
       redirect: 'error',
       credentials: 'omit',
       cache: 'no-store',
-      signal: AbortSignal.timeout(15_000),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
   } catch {
+    signal?.throwIfAborted()
     throw new Error('Не удалось связаться с API Kaneo. Проверьте адрес и соединение.')
   }
-  if (!response.ok) throw httpError(response.status)
+  if (!response.ok) throw new KaneoHttpError(response.status)
+  let data: unknown
   try {
-    return await response.json()
+    data = await response.json()
   } catch {
+    signal?.throwIfAborted()
     return badResponse()
   }
+  signal?.throwIfAborted()
+  return data
 }
 
 export async function checkConnection(config: Config): Promise<{ id: string; name: string }> {
@@ -130,19 +145,34 @@ export async function checkConnection(config: Config): Promise<{ id: string; nam
   return { id, name: string(user.name) }
 }
 
-export async function listProjects(config: Config): Promise<Project[]> {
-  const workspaces = list(await read(config, '/auth/organization/list'))
+export async function listProjects(config: Config, warning?: (message: string) => void, signal?: AbortSignal): Promise<Project[]> {
+  const workspaces = list(await read(config, '/auth/organization/list', signal))
   const projects: Project[] = []
+  const failures: unknown[] = []
   for (const workspace of workspaces) {
-    const row = record(workspace)
-    const workspaceId = string(row.id)
-    const workspaceName = string(row.name)
-    const result = await read(config, '/project?' + new URLSearchParams({ workspaceId }))
-    for (const entry of list(result)) {
-      const project = record(entry)
-      if (project.workspaceId !== workspaceId) return badResponse()
-      projects.push({ id: string(project.id), name: string(project.name), slug: string(project.slug), ...('icon' in project ? { icon: nullableString(project.icon) } : {}), workspaceId, workspaceName })
+    try {
+      const row = record(workspace)
+      const workspaceId = string(row.id)
+      const workspaceName = string(row.name)
+      const result = await read(config, '/project?' + new URLSearchParams({ workspaceId }), signal)
+      const entries = list(result).map(entry => {
+        const project = record(entry)
+        if (project.workspaceId !== workspaceId) return badResponse()
+        return {
+          id: string(project.id), name: string(project.name), slug: string(project.slug),
+          ...('icon' in project ? { icon: nullableString(project.icon) } : {}), workspaceId, workspaceName,
+        }
+      })
+      projects.push(...entries)
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (error instanceof KaneoHttpError && (error.status === 401 || error.status === 429)) throw error
+      failures.push(error)
     }
+  }
+  if (failures.length) {
+    if (failures.length === workspaces.length) throw failures[0]
+    warning?.(`Не удалось загрузить проекты для части рабочих пространств (${failures.length} из ${workspaces.length}).`)
   }
   return projects
 }
@@ -193,7 +223,7 @@ function taskFrom(value: unknown, projectId: string, statusName?: string, bucket
   }
 }
 
-export async function listBoard(config: Config, projectId: string) {
+export async function listBoard(config: Config, projectId: string, signal?: AbortSignal) {
   const tasks = new Map<string, Task>()
   const labels = new Map<string, Map<string, TaskLabel>>()
   const columns = new Map<string, TaskColumn>()
@@ -210,8 +240,8 @@ export async function listBoard(config: Config, projectId: string) {
   }
 
   async function load(page: number, relatedPage: number) {
-    const query = new URLSearchParams({ page: String(page), relatedPage: String(relatedPage) })
-    const result = record(await read(config, '/task/tasks/' + segment(projectId) + '?' + query))
+    const query = new URLSearchParams({ page: String(page), relatedPage: String(relatedPage), limit: '100' })
+    const result = record(await read(config, '/task/tasks/' + segment(projectId) + '?' + query, signal))
     const board = record(result.data)
     const pagination = record(result.pagination)
     if (board.id !== projectId || pagination.page !== page ||
@@ -251,8 +281,15 @@ export async function listBoard(config: Config, projectId: string) {
   return { tasks: [...tasks.values()], columns: [...columns.values()].sort((a, b) => a.position - b.position), includeSubtasks: first.includeSubtasks }
 }
 
-export async function listTaskRelations(config: Config, projectId: string): Promise<TaskRelation[]> {
-  const items = list(await read(config, '/task-relation/project/' + segment(projectId)))
+export async function listTaskRelations(config: Config, projectId: string, signal?: AbortSignal): Promise<TaskRelation[]> {
+  let items: unknown[]
+  try {
+    items = list(await read(config, '/task-relation/project/' + segment(projectId), signal))
+  } catch (error) {
+    // В Kaneo 2.24 нет маршрута связей проекта. Показываем задачи единым списком.
+    if (error instanceof KaneoHttpError && error.status === 404) return []
+    throw error
+  }
   return items.flatMap(item => {
     const row = record(item)
     return row.relationType === 'subtask'
@@ -261,17 +298,21 @@ export async function listTaskRelations(config: Config, projectId: string): Prom
   })
 }
 
-export async function getTaskSummary(config: Config, projectId: string, taskId: string): Promise<Task> {
-  const task = taskFrom(await read(config, '/task/' + segment(taskId)), projectId)
+export async function getTaskSummary(config: Config, projectId: string, taskId: string, signal?: AbortSignal): Promise<Task> {
+  const task = taskFrom(await read(config, '/task/' + segment(taskId), signal), projectId)
   if (task.id !== taskId) return badResponse()
   return task
 }
 
-export async function getTask(config: Config, projectId: string, taskId: string): Promise<Task> {
-  const task = await getTaskSummary(config, projectId, taskId)
-  const id = segment(taskId)
-  task.labelDetails = labelsFrom(await read(config, '/label/task/' + id))
-  task.labels = task.labelDetails.map(label => label.name)
+export async function getTask(config: Config, projectId: string, taskId: string, signal?: AbortSignal): Promise<Task> {
+  const task = await getTaskSummary(config, projectId, taskId, signal)
+  try {
+    task.labelDetails = labelsFrom(await read(config, '/label/task/' + segment(taskId), signal))
+    task.labels = task.labelDetails.map(label => label.name)
+  } catch {
+    signal?.throwIfAborted()
+    task.labelsUnavailable = true
+  }
   return task
 }
 
@@ -286,8 +327,8 @@ type TaskEvent = {
   data: Record<string, unknown> | null
 }
 
-export async function getActivity(config: Config, taskId: string): Promise<TaskEvent[]> {
-  return list(await read(config, '/activity/' + segment(taskId))).map(value => {
+export async function getActivity(config: Config, taskId: string, signal?: AbortSignal): Promise<TaskEvent[]> {
+  return list(await read(config, '/activity/' + segment(taskId), signal)).map(value => {
     const row = record(value)
     if (row.taskId !== taskId) return badResponse()
     return {
@@ -300,8 +341,8 @@ export async function getActivity(config: Config, taskId: string): Promise<TaskE
   })
 }
 
-export async function getComments(config: Config, taskId: string) {
-  return list(await read(config, '/comment/' + segment(taskId))).map(value => {
+export async function getComments(config: Config, taskId: string, signal?: AbortSignal) {
+  return list(await read(config, '/comment/' + segment(taskId), signal)).map(value => {
     const row = record(value)
     if (row.taskId !== taskId) return badResponse()
     const user = record(row.user)
@@ -312,9 +353,9 @@ export async function getComments(config: Config, taskId: string) {
   })
 }
 
-export async function getWorkspaceActors(config: Config, workspaceId: string) {
+export async function getWorkspaceActors(config: Config, workspaceId: string, signal?: AbortSignal) {
   const query = new URLSearchParams({ organizationId: workspaceId })
-  const payload = record(await read(config, '/auth/organization/list-members?' + query))
+  const payload = record(await read(config, '/auth/organization/list-members?' + query, signal))
   const actors = new Map<string, ActivityActor>()
   for (const value of list(payload.members)) {
     const user = record(record(value).user)
@@ -325,8 +366,8 @@ export async function getWorkspaceActors(config: Config, workspaceId: string) {
 
 type RelatedTask = Omit<TaskReference, 'key'> & { number: number | null }
 
-export async function getRelatedTasks(config: Config, taskId: string): Promise<RelatedTask[]> {
-  return list(await read(config, '/task-relation/' + segment(taskId))).flatMap(value => {
+export async function getRelatedTasks(config: Config, taskId: string, signal?: AbortSignal): Promise<RelatedTask[]> {
+  return list(await read(config, '/task-relation/' + segment(taskId), signal)).flatMap(value => {
     const row = record(value)
     const source = row.sourceTaskId === taskId
     if (!source && row.targetTaskId !== taskId) return []

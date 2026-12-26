@@ -1,0 +1,99 @@
+import { assert, test } from 'orca/testing'
+import { createBoardPages } from './board-pages.ts'
+import type { TaskColumn, TaskRelation, TaskRow } from './protocol.ts'
+
+function task(id: number, title: string): TaskRow {
+  return {
+    id: String(id), key: 'PR-' + id, title, status: 'qa', statusName: 'Проверка', priority: 'high',
+    assignee: 'Ирина', mine: true, labels: [],
+  }
+}
+
+function largeBoard() {
+  return {
+    tasks: [task(1, 'я'.repeat(210_000)), task(2, 'я'.repeat(210_000))],
+    columns: [],
+    includeSubtasks: true,
+  }
+}
+
+function checkSize(page: unknown) {
+  assert.ok(Buffer.byteLength(JSON.stringify(page)) < 768 * 1024)
+}
+
+test('передаёт 500 задач и колонки без потерь и повторов с учётом UTF-8 и экранирования JSON', () => {
+  const pages = createBoardPages()
+  const title = 'Задача 🪸\n"'.repeat(250)
+  const tasks = Array.from({ length: 500 }, (_, id) => task(id, title))
+  const columns = [0, 1, 2].map(position => ({
+    id: 'column-' + position, position, name: 'Ш'.repeat(220_000), icon: null, isFinal: false,
+  }))
+  const receivedTasks: TaskRow[] = []
+  const receivedColumns: TaskColumn[] = []
+  const cursors = new Set<string>()
+  let page = pages.tasks('scope', { tasks, columns, includeSubtasks: false })
+  for (;;) {
+    checkSize(page)
+    assert.equal(page.includeSubtasks, false)
+    receivedTasks.push(...page.tasks)
+    receivedColumns.push(...page.columns)
+    if (!page.cursor) break
+    assert.match(page.cursor, /^[\da-f-]{36}$/)
+    assert.ok(!cursors.has(page.cursor))
+    cursors.add(page.cursor)
+    page = pages.tasks('scope', page.cursor)
+  }
+  assert.ok(cursors.size >= 3)
+  assert.deepEqual(receivedTasks, tasks)
+  assert.deepEqual(receivedColumns, columns)
+  assert.deepEqual(pages.tasks('scope', { tasks: [], columns: [], includeSubtasks: true }),
+    { tasks: [], columns: [], includeSubtasks: true })
+})
+
+test('курсор действует один раз только для своего проекта, подключения и вида данных', () => {
+  const pages = createBoardPages()
+  const scope = 'account/project'
+  const board = largeBoard()
+  const cursor = pages.tasks(scope, board).cursor
+  assert.ok(cursor)
+  assert.throws(() => pages.tasks('other/project', cursor), /недоступна/)
+  assert.throws(() => pages.tasks('account/other', cursor), /недоступна/)
+  assert.throws(() => pages.taskRelations(scope, cursor), /недоступна/)
+  const last = pages.tasks(scope, cursor)
+  assert.deepEqual(last.tasks, board.tasks.slice(1))
+  assert.equal(last.cursor, undefined)
+  assert.throws(() => pages.tasks(scope, cursor), /недоступна/)
+})
+
+test('сохраняет порядок связей и сбрасывает обе очереди при смене подключения', () => {
+  const pages = createBoardPages()
+  const relations: TaskRelation[] = Array.from({ length: 10_000 }, (_, i) => ({
+    sourceTaskId: 'source-task-' + i, targetTaskId: 'target-task-' + i, relationType: 'subtask',
+  }))
+  const first = pages.taskRelations('scope', { relations })
+  checkSize(first)
+  assert.ok(first.cursor)
+  const last = pages.taskRelations('scope', first.cursor)
+  checkSize(last)
+  assert.deepEqual([...first.relations, ...last.relations], relations)
+  const next = pages.taskRelations('scope', { relations }).cursor
+  const board = pages.tasks('scope', largeBoard()).cursor
+  assert.ok(next && board)
+  pages.clear()
+  assert.throws(() => pages.taskRelations('scope', next), /недоступна/)
+  assert.throws(() => pages.tasks('scope', board), /недоступна/)
+})
+
+test('ограничивает очередь брошенных досок и явно отклоняет слишком большую строку или выдачу', () => {
+  const pages = createBoardPages()
+  const board = largeBoard()
+  const oldest = pages.tasks('scope', board).cursor
+  const second = pages.tasks('scope', board).cursor
+  const newest = pages.tasks('scope', board).cursor
+  assert.ok(oldest && second && newest)
+  assert.throws(() => pages.tasks('scope', oldest), /недоступна/)
+  assert.equal(pages.tasks('scope', second).tasks.length, 1)
+  assert.equal(pages.tasks('scope', newest).tasks.length, 1)
+  assert.throws(() => pages.tasks('scope', { ...board, tasks: [task(1, 'Я'.repeat(400_000))] }), /строка доски/)
+  assert.throws(() => pages.tasks('scope', { ...board, tasks: Array(17).fill(board.tasks[0]) }), /Доска Kaneo слишком велика/)
+})

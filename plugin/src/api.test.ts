@@ -1,7 +1,7 @@
 import { assert, test } from 'orca/testing'
 import { kaneoAvatarUrl, readAvatar } from './avatar.ts'
 import { loadActivity } from './task-activity.ts'
-import { checkConnection, getRelatedTasks, getTask, listProjects, listBoard, normalizeApiUrl, normalizeWebUrl, taskWebUrl } from './api'
+import { checkConnection, getRelatedTasks, getTask, listProjects, listBoard, listTaskRelations, normalizeApiUrl, normalizeWebUrl, taskWebUrl } from './api'
 
 const config = {
   apiUrl: 'https://api.example.test/kaneo/api/',
@@ -9,6 +9,7 @@ const config = {
   apiKey: 'fixture-only-key',
 }
 const fixture = { id: 't', projectId: 'p', number: 12, title: 'Проверить сборку', status: 'qa', priority: 'high' }
+const boardPath = (page: number, relatedPage = 1) => `/kaneo/api/task/tasks/p?page=${page}&relatedPage=${relatedPage}&limit=100`
 
 async function withResponses(routes: Record<string, unknown>, run: (calls: string[]) => Promise<void>) {
   const original = globalThis.fetch
@@ -57,8 +58,43 @@ test('собирает проекты всех рабочих пространс
   })
 })
 
+test('сохраняет доступные проекты и предупреждает о неполном списке рабочих пространств', async () => {
+  const warnings: string[] = []
+  await withResponses({
+    '/kaneo/api/auth/organization/list': [{ id: 'w1', name: 'Первое' }, { id: 'w2', name: 'Второе' }, { id: 'w3', name: 'Третье' }],
+    '/kaneo/api/project?workspaceId=w1': new Response(config.apiKey, { status: 403 }),
+    '/kaneo/api/project?workspaceId=w2': [{ id: 'p', workspaceId: 'w2', name: 'Проект', slug: 'PR' }],
+    '/kaneo/api/project?workspaceId=w3': [
+      { id: 'q', workspaceId: 'w3', name: 'Другой', slug: 'Q' },
+      { id: 'r', workspaceId: 'w4', name: 'Чужой', slug: 'R' },
+    ],
+  }, async () => {
+    const projects = await listProjects(config, warning => warnings.push(warning))
+    assert.deepEqual(projects.map(row => row.id), ['p'])
+    assert.equal(warnings.length, 1)
+    assert.ok(warnings[0].includes('2 из 3') && !warnings[0].includes(config.apiKey))
+  })
+  await withResponses({
+    '/kaneo/api/auth/organization/list': [{ id: 'w1', name: 'Первое' }],
+    '/kaneo/api/project?workspaceId=w1': new Response(null, { status: 403 }),
+  }, async () => { await assert.rejects(listProjects(config), /403/) })
+})
+
+test('при отклонении ключа или ограничении частоты прекращает запросы к остальным пространствам', async () => {
+  for (const status of [401, 429]) {
+    await withResponses({
+      '/kaneo/api/auth/organization/list': [{ id: 'w1', name: 'Первое' }, { id: 'w2', name: 'Второе' }],
+      '/kaneo/api/project?workspaceId=w1': new Response(null, { status }),
+      '/kaneo/api/project?workspaceId=w2': [],
+    }, async calls => {
+      await assert.rejects(listProjects(config), new RegExp(String(status)))
+      assert.equal(calls.length, 2)
+    })
+  }
+})
+
 test('читает целую доску, реальные названия колонок, назначение, метки, backlog и архив', async () => {
-  await withResponses({ '/kaneo/api/task/tasks/p?page=1&relatedPage=1': {
+  await withResponses({ [boardPath(1)]: {
     data: {
       id: 'p',
       columns: [
@@ -79,6 +115,59 @@ test('читает целую доску, реальные названия ко
   })
 })
 
+test('читает 500 задач вместе с архивом за пять запросов на Kaneo без relatedPage', async () => {
+  const routes: Record<string, unknown> = {}
+  for (let page = 1; page <= 5; page++) {
+    const tasks = Array.from({ length: 100 }, (_, index) => ({
+      ...fixture, id: `task-${(page - 1) * 100 + index}`, status: page === 5 ? 'archived' : 'qa',
+    }))
+    routes[boardPath(page)] = {
+      data: { id: 'p', columns: [{ slug: 'qa', name: 'Проверка', tasks: page < 5 ? tasks : [] }],
+        archivedTasks: page === 5 ? tasks : [], plannedTasks: [] },
+      pagination: { page, pageSize: 100, totalPages: 5, total: 500 },
+    }
+  }
+  await withResponses(routes, async calls => {
+    const result = await listBoard(config, 'p')
+    assert.equal(calls.length, 5)
+    assert.equal(result.tasks.length, 500)
+    assert.equal(result.tasks.filter(task => task.bucket === 'backlog').length, 100)
+  })
+})
+
+test('отмена доски прерывает запрос страницы меток и исключает загрузку следующих страниц', async () => {
+  const controller = new AbortController()
+  const original = globalThis.fetch
+  let requests = 0
+  let aborted = false
+  try {
+    globalThis.fetch = async (input, init) => {
+      requests++
+      if (requests === 1) return Response.json({
+        data: { id: 'p', columns: [], plannedTasks: [], archivedTasks: [] },
+        pagination: { page: 1, totalPages: 2, relatedPage: 1, relatedTotalPages: 2 },
+      })
+      assert.ok(String(input).endsWith(boardPath(1, 2)))
+      controller.abort()
+      aborted = !!init?.signal?.aborted
+      throw new Error('Сетевой запрос отменён')
+    }
+    await assert.rejects(listBoard(config, 'p', controller.signal), error => error === controller.signal.reason)
+    assert.ok(aborted)
+    await assert.rejects(listBoard(config, 'p', controller.signal), error => error === controller.signal.reason)
+    assert.equal(requests, 2)
+  } finally { globalThis.fetch = original }
+})
+
+test('старый Kaneo без маршрута связей проекта сохраняет плоский список, другие ошибки не скрываются', async () => {
+  await withResponses({ '/kaneo/api/task-relation/project/p': new Response(null, { status: 404 }) }, async () => {
+    assert.deepEqual(await listTaskRelations(config, 'p'), [])
+  })
+  await withResponses({ '/kaneo/api/task-relation/project/p': new Response(null, { status: 503 }) }, async () => {
+    await assert.rejects(listTaskRelations(config, 'p'), /503/)
+  })
+})
+
 test('открывает актуальную карточку и получает её метки только после проверки проекта', async () => {
   await withResponses({ '/kaneo/api/task/t': { ...fixture, description: 'Подробности' }, '/kaneo/api/label/task/t': [{ name: 'Релиз' }] }, async () => {
     const result = await getTask(config, 'p', 't')
@@ -89,6 +178,21 @@ test('открывает актуальную карточку и получае
     await assert.rejects(getTask(config, 'p', 't'), /неожиданного формата/)
     assert.equal(calls.length, 1)
   })
+})
+
+test('отдельный сбой меток сохраняет данные карточки и имеющиеся в ней метки', async () => {
+  for (const labels of [new Response(config.apiKey, { status: 403 }), new Error(config.apiKey), { invalid: true }]) {
+    await withResponses({
+      '/kaneo/api/task/t': { ...fixture, description: 'Подробности', labels: [{ name: 'QA' }] },
+      '/kaneo/api/label/task/t': labels,
+    }, async () => {
+      const task = await getTask(config, 'p', 't')
+      assert.equal(task.description, 'Подробности')
+      assert.deepEqual(task.labels, ['QA'])
+      assert.equal(task.labelsUnavailable, true)
+      assert.ok(!JSON.stringify(task).includes(config.apiKey))
+    })
+  }
 })
 
 test('не возвращает сырые ответы сервера, секреты и ошибки транспорта', async () => {
@@ -126,9 +230,9 @@ test('собирает связанные метки каждой страниц
   const label = { id: 'l1', name: 'QA', color: '#124578' }
   const second = { id: 'l2', name: 'UI', color: '#598986' }
   await withResponses({
-    '/kaneo/api/task/tasks/p?page=1&relatedPage=1': page(1, 1, 2, [{ ...fixture, labels: [label] }]),
-    '/kaneo/api/task/tasks/p?page=1&relatedPage=2': page(1, 2, 2, [{ ...fixture, labels: [label, second] }]),
-    '/kaneo/api/task/tasks/p?page=2&relatedPage=1': page(2, 1, 1, [{ ...fixture, id: 'b' }]),
+    [boardPath(1)]: page(1, 1, 2, [{ ...fixture, labels: [label] }]),
+    [boardPath(1, 2)]: page(1, 2, 2, [{ ...fixture, labels: [label, second] }]),
+    [boardPath(2)]: page(2, 1, 1, [{ ...fixture, id: 'b' }]),
   }, async calls => {
     const { tasks } = await listBoard(config, 'p')
     assert.deepEqual(tasks.map(task => task.id), ['t', 'b'])
@@ -137,8 +241,8 @@ test('собирает связанные метки каждой страниц
     assert.equal(calls.length, 3)
   })
   await withResponses({
-    '/kaneo/api/task/tasks/p?page=1&relatedPage=1': page(1, 1, 1, [fixture]),
-    '/kaneo/api/task/tasks/p?page=2&relatedPage=1': page(1, 1, 1, [fixture]),
+    [boardPath(1)]: page(1, 1, 1, [fixture]),
+    [boardPath(2)]: page(1, 1, 1, [fixture]),
   }, async () => { await assert.rejects(listBoard(config, 'p'), /неожиданного формата/) })
 })
 
@@ -187,6 +291,33 @@ test('объединяет комментарии и события без по�
       ['s', 'Ольга', 'Статус: Проверка → Готово'], ['c', 'Ирина', '**Результат**'], ['i', 'Олег', 'Импорт'],
     ])
     assert.equal(activity[1].authorImage, 'https://api.example.test/kaneo/api/user/avatar/fixture-photo')
+  })
+})
+
+test('не выдаёт сбой истории за отсутствие событий и показывает доступную часть с предупреждением', async () => {
+  const user = { id: 'u', name: 'Ирина' }
+  const comment = { id: 'c', taskId: 't', userId: 'u', content: 'Результат', createdAt: '2026-12-11T00:00:00Z', user }
+  const warnings: string[] = []
+  const load = () => loadActivity(config, 't', 'w', user, new Map(), warning => warnings.push(warning))
+  const unavailable = () => new Response(config.apiKey, { status: 503 })
+  await withResponses({ '/kaneo/api/activity/t': unavailable(), '/kaneo/api/comment/t': [] }, async () => {
+    await assert.rejects(load(), /503/)
+  })
+  await withResponses({ '/kaneo/api/activity/t': [], '/kaneo/api/comment/t': unavailable() }, async () => {
+    await assert.rejects(load(), /503/)
+  })
+  await withResponses({ '/kaneo/api/activity/t': [], '/kaneo/api/comment/t': [] }, async () => {
+    assert.deepEqual(await load(), [])
+    assert.equal(warnings.length, 0)
+  })
+  await withResponses({ '/kaneo/api/activity/t': unavailable(), '/kaneo/api/comment/t': [comment] }, async () => {
+    assert.deepEqual((await load()).map(row => row.body), ['Результат'])
+    assert.equal(warnings.length, 1)
+  })
+  await withResponses({ '/kaneo/api/activity/t': [{ ...comment, type: 'comment' }], '/kaneo/api/comment/t': unavailable() }, async () => {
+    assert.deepEqual((await load()).map(row => row.body), ['Результат'])
+    assert.equal(warnings.length, 2)
+    assert.ok(!warnings.join('').includes(config.apiKey))
   })
 })
 
