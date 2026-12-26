@@ -2,9 +2,9 @@
 title: "Kaneo for Orca changelog"
 description: "User-visible changes to the Kaneo plugin for Orca."
 status: active
-version: "1.3.1"
+version: "1.3.3"
 date: "2026-12-26"
-reason: "Record safeguards for partial project lists, changed links and pending worktree messages."
+reason: "Document the task toolbar button order and how labels use available row space."
 tags: [orca, kaneo, reference]
 ---
 
@@ -33,6 +33,9 @@ authors. Link the release heading to a tag comparison when tags exist.
 
 ### Bug Fixes
 
+- Place search to the left of the My Tasks filter in the task list toolbar.
+- Let task labels use available row space when the title is short or the
+  task has no due date.
 - Require an explicit project choice when the Kaneo project list is
   incomplete and no saved link applies. Refresh destinations after link edits.
 - Keep an undelivered prompt available when you return to a task while

@@ -8,8 +8,14 @@
 }
 
 @container (min-width: 24rem) {
+  /* Protect the title and progress, but let short titles yield space to labels. */
+  .kaneo-task-summary {
+    flex-basis: clamp(40%, 10rem, 50%);
+    flex-shrink: 0;
+  }
+
   .kaneo-task-labels {
-    display: flex;
+    display: grid;
   }
 }
 
