@@ -28,9 +28,10 @@
     "@types/node": "26.6.5",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
-    "typescript": "7.0.2"
+    "typescript": "7.0.2",
+    "playwright-core": "1.66.0"
   },
-  "version": "0.2.0",
+  "version": "0.3.0",
   "engines": {
     "node": "^24.15.0 || >=26.0.0"
   },
@@ -38,6 +39,9 @@
     "build": "vp build && node scripts/copy-licenses.mjs",
     "dev": "vp build --watch",
     "typecheck": "tsc -p tsconfig.json && tsc -p panel/tsconfig.json",
+    "lint": "vp lint panel/src plugin/src scripts tests",
+    "test:portable": "node --test \"tests/*.test.mjs\"",
+    "test:panel": "node tests/panel.mjs",
     "test": "orca plugin test ./plugin --json",
     "check": "node scripts/check-upstream.mjs && orca plugin check ./plugin --json"
   }

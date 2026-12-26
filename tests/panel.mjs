@@ -1,0 +1,279 @@
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
+import { installOrca } from "./panel-fixture.mjs";
+
+const origin = "https://panel.invalid";
+const root = new URL("../plugin/ui/", import.meta.url);
+const expectedHead = "Kaneo APP-1\nhttps://demo.invalid/task/t1";
+const instruction = "Предложи план";
+const excerpt = "Сверить список";
+const expectedMessage = expectedHead + "\n\nФрагмент описания\n> " + excerpt + "\n\n" + instruction;
+
+async function servePanel(route) {
+  const url = new URL(route.request().url());
+  const asset = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+  if (url.origin !== origin || !/^(?:index\.html|assets\/[\w.-]+)$/.test(asset)) {
+    return route.abort();
+  }
+  return route.fulfill({ path: fileURLToPath(new URL(asset, root)) });
+}
+
+async function capture(page, name) {
+  const dir = process.env.KANEO_SCREENSHOTS;
+  if (dir)
+    await page.screenshot({ path: join(dir, name + "_" + page.viewportSize().width + ".png") });
+}
+
+function button(page, name) {
+  return page.getByRole("button", { name, exact: true });
+}
+
+async function openTask(page, title) {
+  const list = page.getByRole("complementary", { name: "Список задач" });
+  await list.getByRole("button", { name: title }).click();
+  await page.getByRole("heading", { name: title, exact: true }).waitFor();
+}
+
+async function checkChat(page) {
+  await openTask(page, "Проверить сборку");
+  const card = page.getByRole("region", { name: "Карточка задачи" });
+  await card.getByText("Готово", { exact: true }).waitFor();
+  await card.getByText("Метки недоступны", { exact: true }).waitFor();
+  const start = button(page, "Отправить в чат");
+  const send = button(page, "Отправить");
+  const prompt = page.getByRole("textbox", { name: "Что сделать по задаче?" });
+  const preview = page.getByLabel("Предпросмотр сообщения");
+  await start.click();
+  await prompt.fill(instruction);
+  assert.equal(await preview.textContent(), expectedHead + "\n\n" + instruction);
+  await button(page, "Выбрать фрагмент").click();
+  const source = page.getByRole("textbox", { name: "Выделите часть описания" });
+  await source.focus();
+  await source.evaluate((field) => field.setSelectionRange(0, 0));
+  for (let i = 0; i < excerpt.length; i++) await source.press("Shift+ArrowRight");
+  await button(page, "Добавить выделенное").click();
+  assert.equal(await preview.textContent(), expectedMessage);
+  await button(page, "К списку задач").click();
+
+  await openTask(page, "Разобрать отзывы");
+  await start.click();
+  assert.equal(await prompt.inputValue(), "");
+  assert.equal(await preview.textContent(), "Kaneo APP-2\nhttps://demo.invalid/task/t2");
+  await prompt.fill("Отменённое поручение");
+  await button(page, "Отмена").click();
+  await start.and(page.locator(":focus")).waitFor();
+  await start.click();
+  assert.equal(await prompt.inputValue(), "");
+  await button(page, "К списку задач").click();
+
+  await openTask(page, "Проверить сборку");
+  await start.click();
+  assert.equal(await prompt.inputValue(), instruction);
+  assert.equal(await preview.textContent(), expectedMessage);
+  assert.equal(await send.isDisabled(), true);
+  await page.getByRole("combobox", { name: "Чат Orca" }).click();
+  await page.getByRole("option", { name: "Ведение проекта" }).click();
+  await prompt.fill("а".repeat(4001));
+  await page.getByText(/Сократите поручение/).waitFor();
+  assert.equal(await send.isDisabled(), true);
+  await prompt.fill(instruction);
+  await page.getByText(/Сервис \/ Ведение проекта/).waitFor();
+  assert.equal(await card.evaluate((node) => node.scrollWidth <= node.clientWidth), true);
+  assert.deepEqual(await page.evaluate(() => window.fixture.sent), []);
+  await send.scrollIntoViewIfNeeded();
+  await capture(page, "03_chat_preview");
+  await send.click();
+  await start.and(page.locator(":focus")).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.fixture.sent), [
+    {
+      input: {
+        projectId: "p",
+        taskId: "t1",
+        orcaProjectId: "repo",
+        chatId: "chat",
+        expectedKey: "APP-1",
+        expectedUrl: "https://demo.invalid/task/t1",
+        instruction,
+        excerpt,
+      },
+      options: { timeoutMs: 110000 },
+    },
+  ]);
+  await start.click();
+  assert.equal(await prompt.inputValue(), "");
+  assert.equal(await preview.textContent(), expectedHead);
+  await page.evaluate(() => {
+    window.fixture.unknown = true;
+  });
+  await page.getByRole("combobox", { name: "Чат Orca" }).click();
+  await page.getByRole("option", { name: "Ведение проекта" }).click();
+  await prompt.fill("Проверить приём");
+  await send.click();
+  await page.getByText("Проверьте чат в Orca.").waitFor();
+  assert.equal(await send.isDisabled(), true);
+  await button(page, "Я проверил чат").click();
+  assert.equal(await send.isEnabled(), true);
+  assert.equal(await page.evaluate(() => window.fixture.sent.length), 2);
+  await button(page, "Отмена").click();
+}
+
+async function checkWorktree(page) {
+  const start = button(page, "Создать рабочее дерево");
+  const create = button(page, "Создать");
+  const project = page
+    .getByRole("region", { name: "Карточка задачи" })
+    .getByRole("combobox", { name: "Проект", exact: true });
+  await start.click();
+  await project.click();
+  await page.getByRole("option", { name: "Чужой проект" }).waitFor();
+  await page.keyboard.press("Escape");
+  await project.getByText("Выберите проект").waitFor();
+  assert.equal(await create.isDisabled(), true);
+  await capture(page, "04_worktree_missing_link");
+  await button(page, "Отмена").click();
+  await start.and(page.locator(":focus")).waitFor();
+
+  await page.evaluate(() => {
+    window.fixture.repoAvailable = true;
+  });
+  await button(page, "Скопировать имя ветки").click();
+  await page.waitForFunction(() => window.fixture.copied);
+  const copied = await page.evaluate(() => window.fixture.copied);
+  assert.equal(copied, "feature/app-1");
+  await start.click();
+  await project.getByText("Сервис").waitFor();
+  await button(page, "Дополнительно").click();
+  assert.equal(await page.getByRole("textbox", { name: "Новая ветка" }).inputValue(), copied);
+  assert.deepEqual(await page.evaluate(() => window.fixture.trees), []);
+  await page.getByLabel("Агент", { exact: true }).fill("codex");
+  await page.getByRole("textbox", { name: "Первое сообщение" }).fill(instruction);
+  const preview = page.getByLabel("Предпросмотр сообщения");
+  assert.equal(await preview.textContent(), instruction);
+  await page.getByText("Передать номер и ссылку на задачу", { exact: true }).click();
+  assert.equal(await preview.textContent(), expectedHead + "\n\n" + instruction);
+  const delivered = page.viewportSize().width === 1100;
+  const navigateDuringCreation = page.viewportSize().width === 390;
+  if (navigateDuringCreation) await page.evaluate(() => (window.fixture.delay = true));
+  await page.evaluate((value) => {
+    window.fixture.delivered = value;
+  }, delivered);
+  await button(page, "Создать и запустить").click();
+  if (navigateDuringCreation) {
+    await page.waitForFunction(() => !!window.fixture.finish);
+    await button(page, "К списку задач").click();
+    await openTask(page, "Разобрать отзывы");
+    await button(page, "К списку задач").click();
+    await openTask(page, "Проверить сборку");
+    assert.equal(await start.isDisabled(), true);
+    await page.evaluate(() => window.fixture.finish());
+  }
+  if (delivered) await start.and(page.locator(":focus")).waitFor();
+  else {
+    await page.getByText("Дерево создано. Поручение не доставлено.").waitFor();
+    assert.equal(await start.count(), 0);
+  }
+  const trees = await page.evaluate(() => window.fixture.trees);
+  assert.equal(trees.length, 1);
+  assert.equal(trees[0].branch, copied);
+  assert.equal(trees[0].orcaProjectId, "repo");
+  assert.equal(trees[0].includeTask, true);
+  assert.equal(trees[0].prompt, instruction);
+  assert.equal(JSON.stringify(trees[0]).includes("Приватная часть"), false);
+  const section = page.getByRole("region", { name: "Рабочие деревья" });
+  await section.getByText("actual/app-1").waitFor();
+  await button(page, "К списку задач").click();
+  await openTask(page, "Разобрать отзывы");
+  await button(page, "К списку задач").click();
+  await openTask(page, "Проверить сборку");
+  await section.getByText("Эта Orca · Доступно").waitFor();
+  const updatedGroup = page
+    .locator(".task-pane section")
+    .filter({ has: page.locator("h2", { hasText: "Готово" }) });
+  assert.equal(await updatedGroup.locator("[data-task-row]").count(), 2);
+  await section.scrollIntoViewIfNeeded();
+  await capture(page, "05_linked_tree");
+  if (!delivered) {
+    await button(page, "Скопировать поручение").click();
+    await page.getByText("Поручение скопировано.").waitFor();
+    assert.equal(
+      await page.evaluate(() => window.fixture.copied),
+      expectedHead + "\n\n" + instruction,
+    );
+    await button(page, "Убрать черновик").click();
+    await start.and(page.locator(":focus")).waitFor();
+    assert.equal(await page.evaluate(() => window.fixture.trees.length), 1);
+  }
+}
+
+async function checkProjectSelection(page, partial) {
+  await openTask(page, "Проверить сборку");
+  const start = button(page, "Создать рабочее дерево");
+  const project = page
+    .getByRole("region", { name: "Карточка задачи" })
+    .getByRole("combobox", { name: "Проект", exact: true });
+  await start.click();
+  if (partial) {
+    await project.click();
+    await page.getByRole("option", { name: "Сервис" }).waitFor();
+    await page.keyboard.press("Escape");
+    assert.equal(await button(page, "Создать").isDisabled(), true);
+    await project.getByText("Выберите проект").waitFor();
+    await button(page, "Отмена").click();
+    return;
+  }
+  await project.getByText("Сервис").waitFor();
+  const agent = page.getByLabel("Агент", { exact: true });
+  const prompt = page.getByRole("textbox", { name: "Первое сообщение" });
+  await agent.fill("codex");
+  await prompt.fill(instruction);
+  await button(page, "Настройки").click();
+  await page.getByRole("tab", { name: "Привязки проектов" }).click();
+  await button(page, "Изменить привязку Сервис").click();
+  await page.getByRole("combobox", { name: "Проект Orca" }).click();
+  await page.getByRole("option", { name: "Чужой проект" }).click();
+  await page.getByLabel("Шаблон ветки").fill("fix/{id}");
+  await button(page, "Сохранить").click();
+  await button(page, "Сохранить").waitFor({ state: "hidden" });
+  await button(page, "К задачам").click();
+  await start.click();
+  await project.getByText("Чужой проект").waitFor();
+  await button(page, "Дополнительно").click();
+  assert.equal(await page.getByRole("textbox", { name: "Новая ветка" }).inputValue(), "fix/app-1");
+  await agent.fill("codex");
+  assert.equal(await prompt.inputValue(), instruction);
+  await button(page, "Отмена").click();
+  await button(page, "Скопировать имя ветки").click();
+  await page.waitForFunction(() => window.fixture.copied === "fix/app-1");
+}
+
+const browser = await chromium.launch({ channel: "chrome", headless: true });
+try {
+  for (const width of [320, 390, 1100]) {
+    const page = await browser.newPage({ viewport: { width, height: 860 } });
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.setDefaultTimeout(7500);
+    await page.route("**/*", servePanel);
+    await page.addInitScript(installOrca);
+    await page.goto(origin);
+    await checkChat(page);
+    await checkWorktree(page);
+    if (width === 1100) await checkProjectSelection(page, false);
+    assert.deepEqual(await page.evaluate(() => window.fixture.unexpected), []);
+    assert.deepEqual(errors, []);
+    await page.close();
+    console.log("Панель Kaneo, ширина " + width + " px — проверки прошли");
+  }
+  const partial = await browser.newPage({ viewport: { width: 1100, height: 860 } });
+  partial.setDefaultTimeout(7500);
+  await partial.route("**/*", servePanel);
+  await partial.addInitScript(installOrca, { partial: true });
+  await partial.goto(origin);
+  await checkProjectSelection(partial, true);
+  assert.deepEqual(await partial.evaluate(() => window.fixture.unexpected), []);
+  await partial.close();
+} finally {
+  await browser.close();
+}

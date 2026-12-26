@@ -1,4 +1,5 @@
-import { generateBranchName } from "@/components/task/header/branch-name";
+import { renderMarkdown } from "../../../../plugin/src/task-markdown";
+import { taskBranch } from "../settings/project-links";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import {
@@ -25,6 +26,7 @@ import {
 import { useEffect, useRef, useState, type Ref } from "react";
 import type { ProjectRef, TaskCard, TaskRow } from "../../../../plugin/src/protocol";
 import { IconButton } from "../../app/controls";
+import { copyText } from "../../integration/orca/clipboard";
 import { httpUrl, request } from "../../integration/orca/bridge";
 
 const iconClass = "size-7 text-muted-foreground hover:text-foreground [&_svg]:size-[15px]";
@@ -101,23 +103,18 @@ export function TaskHeader({
         id: task.key,
         title: task.title,
         url,
-        markdown: [`# ${task.title}`, task.description.trim()].filter(Boolean).join("\n\n"),
+        markdown: renderMarkdown(task),
         branch: "",
       }[kind];
       if (kind === "branch") {
-        const { pattern } = await request("branchPattern", { projectId: project.id });
-        text = generateBranchName(pattern, project.slug, task.number, task.title);
+        const templates = await request("branchPattern", { projectId: project.id });
+        text = taskBranch(task, project.slug, templates);
       }
       if (!text) {
         onFeedback("У задачи пока нет номера для имени ветки.");
         return;
       }
-      try {
-        await navigator.clipboard.writeText(text);
-      } catch {
-        if (kind === "url") await request("copyLink", { projectId: project.id, taskId: task.id });
-        else await request("copyText", { text });
-      }
+      await copyText(text, kind === "url" ? { projectId: project.id, taskId: task.id } : undefined);
       onFeedback(
         {
           id: "Номер задачи скопирован.",
@@ -156,12 +153,7 @@ export function TaskHeader({
           "shift" in binding === event.shiftKey &&
           "alt" in binding === event.altKey,
       );
-      if (
-        !shortcut ||
-        (shortcut.id === "url" && !url) ||
-        (shortcut.id === "branch" && !task.number)
-      )
-        return;
+      if (!shortcut || (shortcut.id === "url" && !url)) return;
       event.preventDefault();
       void copy(shortcut.id);
     };
@@ -265,7 +257,7 @@ export function TaskHeader({
           <IconButton
             label="Скопировать имя ветки"
             className={iconClass}
-            disabled={!task.number || copying}
+            disabled={copying}
             onClick={() => copy("branch")}
           >
             <GitBranch />

@@ -11,7 +11,10 @@ import type { ProjectLink } from "../../../../plugin/src/protocol";
 import { Field, Picker, Status, type Choice } from "../../app/controls";
 import { describeError, request } from "../../integration/orca/bridge";
 import type { TaskActionProps } from "../chat/chat-form";
-import { branchFor, defaultPattern, resolveLink } from "../settings/project-links";
+import { resolveLink, taskBranch } from "../settings/project-links";
+import { taskMessage } from "../../../../plugin/src/task-message";
+import { useTaskDraft } from "../chat/task-drafts";
+import { TaskExcerpt, TaskMessagePreview } from "../chat/task-excerpt";
 
 const surfaces = [
   { id: "default", label: "По настройкам Orca" },
@@ -24,8 +27,12 @@ const setupOptions = [
   { id: "run", label: "Запустить" },
 ];
 
-export function WorktreeForm({ projectId, projects, task, onClose }: TaskActionProps) {
-  const [context, setContext] = useState<{ environments: Choice[]; links: ProjectLink[] }>();
+export function WorktreeForm({ draftScope, projectId, catalog, task, onClose }: TaskActionProps) {
+  const [context, setContext] = useState<{
+    environments: Choice[];
+    links: ProjectLink[];
+    branch: string;
+  }>();
   const [environment, setEnvironment] = useState("");
   const [options, setOptions] = useState<PluginRequestOutput<"worktreeOptions">>();
   const [repo, setRepo] = useState("");
@@ -39,11 +46,20 @@ export function WorktreeForm({ projectId, projects, task, onClose }: TaskActionP
   const [note, setNote] = useState("");
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
-  const [prompt, setPrompt] = useState("");
+  const {
+    instruction: prompt,
+    setInstruction: setPrompt,
+    excerpt,
+    setExcerpt,
+    busy,
+    unconfirmed,
+    acknowledge,
+    beginSubmit,
+    clear,
+  } = useTaskDraft(draftScope, projectId, task.id, "worktree");
   const [includeTask, setIncludeTask] = useState(false);
   const [surface, setSurface] = useState<CreateWorktreeOptions["surface"]>("");
   const [setup, setSetup] = useState<CreateWorktreeOptions["setup"]>("skip");
-  const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("Загружаем окружения Orca…");
   const [loadError, setLoadError] = useState<"environments" | "options">();
   const [environmentAttempt, setEnvironmentAttempt] = useState(0);
@@ -53,10 +69,15 @@ export function WorktreeForm({ projectId, projects, task, onClose }: TaskActionP
 
   useEffect(() => {
     let active = true;
-    Promise.all([request("worktreeEnvironments"), request("projectLinks")])
-      .then(([{ environments }, { links }]) => {
+    Promise.all([
+      request("worktreeEnvironments"),
+      request("projectLinks"),
+      request("branchPattern", { projectId }),
+    ])
+      .then(([{ environments }, { links }, templates]) => {
         if (!active) return;
-        setContext({ environments, links });
+        const slug = catalog.projects.find((project) => project.id === projectId)?.slug ?? "";
+        setContext({ environments, links, branch: taskBranch(task, slug, templates) });
         setEnvironment(environments[0]?.id ?? "");
         setFeedback(
           environments.length ? "Загружаем проекты Orca…" : "Нет доступных окружений Orca.",
@@ -70,7 +91,7 @@ export function WorktreeForm({ projectId, projects, task, onClose }: TaskActionP
     return () => {
       active = false;
     };
-  }, [environmentAttempt]);
+  }, [environmentAttempt, projectId, catalog, task]);
 
   useEffect(() => {
     if (!environment) return;
@@ -110,10 +131,10 @@ export function WorktreeForm({ projectId, projects, task, onClose }: TaskActionP
       ]),
     ).values(),
   ];
-  const linked = context && resolveLink(projectId, projects, repoChoices, context.links);
+  const linked = context && resolveLink(projectId, catalog, repoChoices, context.links);
   const selectedRepo =
-    [repo, linked?.orcaId].find((id) => repoChoices.some((row) => row.id === id)) ??
-    (repoChoices.length === 1 ? repoChoices[0].id : "");
+    [repo, linked?.orcaId].find((id) => repoChoices.some((row) => row.id === id)) ?? "";
+  const missingLink = options && linked && !repoChoices.some((row) => row.id === linked.orcaId);
   const hosts = options?.targets.filter((target) => target.projectId === selectedRepo) ?? [];
   const selectedHost =
     hosts.find((row) => row.id === host) ??
@@ -127,44 +148,72 @@ export function WorktreeForm({ projectId, projects, task, onClose }: TaskActionP
       ) ?? [])
     : [];
   const selectedParent = parents.some((row) => row.id === parent) ? parent : "";
-  const branch =
-    editedBranch ??
-    branchFor(task.key, linked && selectedRepo === linked.orcaId ? linked.pattern : defaultPattern);
+  const branch = editedBranch ?? context?.branch ?? "";
   const startsAgent = Boolean(agent.trim());
+  const withTask = startsAgent && includeTask;
+  const staleExcerpt = Boolean(
+    withTask && excerpt && !task.description?.replace(/\r\n?/g, "\n").includes(excerpt),
+  );
+  const preview = withTask ? taskMessage(task, prompt, excerpt) : prompt.trim();
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedHost || !name.trim() || busy) return;
-    setBusy(true);
+    if (!selectedHost || !name.trim() || busy || unconfirmed || staleExcerpt) return;
+    const finish = beginSubmit();
+    if (!finish) return;
     setFeedback("Orca создаёт рабочее дерево…");
     try {
-      const result = await request("createWorktree", {
-        projectId,
-        taskId: task.id,
-        environment,
-        setupId: selectedHost.id,
-        name,
-        branch,
-        base,
-        source,
-        note,
-        parent: selectedParent,
-        setup,
-        agent,
-        surface: startsAgent ? surface : "",
-        model: startsAgent ? model : "",
-        effort: startsAgent ? effort : "",
-        prompt: startsAgent ? prompt : "",
-        activate: true,
-        includeTask: startsAgent && includeTask,
-      });
-      onClose(
-        result.branch ? "Создано рабочее дерево: " + result.branch : "Рабочее дерево создано.",
+      const result = await request(
+        "createWorktree",
+        {
+          projectId,
+          taskId: task.id,
+          orcaProjectId: selectedHost.projectId,
+          expectedKey: task.key,
+          expectedUrl: task.url,
+          excerpt: withTask ? excerpt : "",
+          environment,
+          setupId: selectedHost.id,
+          name,
+          branch,
+          base,
+          source,
+          note,
+          parent: selectedParent,
+          setup,
+          agent,
+          surface: startsAgent ? surface : "",
+          model: startsAgent ? model : "",
+          effort: startsAgent ? effort : "",
+          prompt: startsAgent ? prompt : "",
+          activate: true,
+          includeTask: withTask,
+        },
+        { timeoutMs: 120000 },
       );
+      if ("unconfirmed" in result) {
+        setFeedback("");
+        finish(false, result.message);
+        return;
+      }
+      if (startsAgent && preview && !result.promptDelivered) {
+        finish({ text: preview, notice: result.message });
+      } else {
+        finish(true);
+      }
+      onClose(result.message);
     } catch (error) {
-      setFeedback(describeError(error, "Не удалось подтвердить создание."));
-    } finally {
-      setBusy(false);
+      const message = describeError(
+        error,
+        "Проверьте в Orca, создалось ли дерево, прежде чем повторять.",
+      );
+      if (/timeout|timed out|истекло|превышено время/i.test(message)) {
+        setFeedback("");
+        finish(false, "Время ожидания истекло. Проверьте деревья и агента в Orca перед повтором.");
+      } else {
+        finish(false);
+        setFeedback(message);
+      }
     }
   }
 
@@ -178,7 +227,8 @@ export function WorktreeForm({ projectId, projects, task, onClose }: TaskActionP
           value={environment}
           disabled={busy}
           onChange={(next) => {
-            setRepo(selectedRepo);
+            setRepo("");
+            setEditedBranch(undefined);
             setHost("");
             setParent("");
             setOptions(undefined);
@@ -213,6 +263,14 @@ export function WorktreeForm({ projectId, projects, task, onClose }: TaskActionP
           }}
         />
       </div>
+      {missingLink && !selectedRepo && (
+        <Status>
+          <span>
+            Привязанный проект <code className="break-all">{linked.orcaId}</code> недоступен.
+            Выберите проект вручную или смените окружение.
+          </span>
+        </Status>
+      )}
       <Field label="Название рабочего дерева">
         {(id) => (
           <Input
@@ -323,8 +381,12 @@ export function WorktreeForm({ projectId, projects, task, onClose }: TaskActionP
               disabled={busy}
               onCheckedChange={setIncludeTask}
             />
-            Передать карточку Kaneo агенту
+            Передать номер и ссылку на задачу
           </label>
+          {includeTask && (
+            <TaskExcerpt task={task} value={excerpt} onChange={setExcerpt} disabled={busy} />
+          )}
+          {preview && <TaskMessagePreview message={preview} />}
         </>
       )}
       <Collapsible>
@@ -377,12 +439,32 @@ export function WorktreeForm({ projectId, projects, task, onClose }: TaskActionP
           </div>
         </CollapsiblePanel>
       </Collapsible>
+      {unconfirmed && (
+        <div className="grid gap-2 [overflow-wrap:anywhere]">
+          <Status>{unconfirmed}</Status>
+          <Button type="button" variant="outline" onClick={acknowledge}>
+            Я проверил рабочие деревья
+          </Button>
+        </div>
+      )}
       {feedback && <Status retry={loadError ? retryLoad : undefined}>{feedback}</Status>}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" loading={busy} disabled={!selectedHost || !name.trim()}>
+        <Button
+          type="submit"
+          loading={busy}
+          disabled={busy || !!unconfirmed || !selectedHost || !name.trim() || staleExcerpt}
+        >
           {startsAgent ? "Создать и запустить" : "Создать"}
         </Button>
-        <Button type="button" variant="outline" disabled={busy} onClick={() => onClose()}>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={busy}
+          onClick={() => {
+            clear();
+            onClose();
+          }}
+        >
           Отмена
         </Button>
       </div>

@@ -1,0 +1,41 @@
+name: Bug report
+description: Describe a reproducible problem in Kaneo for Orca.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use synthetic data. Omit keys, private URLs, real tasks, chat messages
+        and raw logs. Keep security-sensitive details out of public issues.
+  - type: input
+    id: versions
+    attributes:
+      label: Plugin, Orca Desktop and Kaneo versions
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Operating system and installation method
+      description: Include the OS version and whether you used a ZIP or development folder.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include a small synthetic example and any relevant read permissions.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead?
+      description: Mention a known working version or workaround if available.
+    validations:
+      required: true

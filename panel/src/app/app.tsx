@@ -1,13 +1,17 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import kaneoIcon from "../../../vendor/kaneo/apps/web/public/favicon.svg";
 import type {
   PanelState,
-  ProjectRef,
+  TaskCard,
   TaskColumn,
   TaskRelation,
   TaskRow,
 } from "../../../plugin/src/protocol";
+import { clearTaskDrafts } from "../features/chat/task-drafts";
+import { readBoard, readRelations } from "../integration/orca/board";
+import { topLevelRows } from "../features/tasks/top-level-rows";
 import { Settings } from "../features/settings/settings";
+import type { ProjectCatalog } from "../features/settings/project-links";
 import { TaskDetail } from "../features/tasks/task-detail";
 import { TaskList } from "../features/tasks/task-list";
 import { TaskToolbar, type TaskScope } from "../features/tasks/task-toolbar";
@@ -27,11 +31,13 @@ export function App() {
   const [error, setError] = useState("");
   const [settings, setSettings] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [linkRevision, setLinkRevision] = useState(0);
   const pendingEdit = useRef(false);
   const loadVersion = useRef(0);
   const appearance = useTheme(connection?.themeScope || "default");
 
   function receive(next: PanelState) {
+    clearTaskDrafts();
     setConnection(next);
     setSettings(!next.connected);
     setRevision((value) => value + 1);
@@ -57,6 +63,7 @@ export function App() {
     return () => {
       loadVersion.current++;
       subscription?.dispose();
+      clearTaskDrafts();
     };
   }, []);
 
@@ -98,6 +105,7 @@ export function App() {
                 );
               }}
               onConnection={change}
+              onLinksChanged={() => setLinkRevision((value) => value + 1)}
             />
           )}
           {connection.connected && (
@@ -105,6 +113,8 @@ export function App() {
               <TaskDesk
                 key={revision}
                 initialProject={connection.projectId}
+                linkRevision={linkRevision}
+                draftScope={connection.themeScope || "default"}
                 appearance={appearance}
                 account={connection.account}
                 onSettings={() => setSettings(true)}
@@ -125,16 +135,20 @@ const backlog: TaskColumn[] = [
 
 function TaskDesk({
   initialProject,
+  linkRevision,
+  draftScope,
   appearance,
   account,
   onSettings,
 }: {
   initialProject: string;
+  linkRevision: number;
+  draftScope: string;
   appearance: ReturnType<typeof useTheme>;
   account: string;
   onSettings: () => void;
 }) {
-  const [projects, setProjects] = useState<ProjectRef[]>([]);
+  const [catalog, setCatalog] = useState<ProjectCatalog>({ projects: [] });
   const [projectId, setProjectId] = useState(initialProject);
   const [rows, setRows] = useState<TaskRow[]>([]);
   const [columns, setColumns] = useState<TaskColumn[]>([]);
@@ -153,12 +167,17 @@ function TaskDesk({
   const [busy, setBusy] = useState(true);
   const [notice, setNotice] = useState("Загрузка проектов…");
   const [failed, setFailed] = useState<"projects" | { projectId: string; taskId?: string }>();
+  const [relationWarning, setRelationWarning] = useState("");
+  const pending = useRef<AbortController | null>(null);
   const version = useRef(0);
   const desk = useRef<HTMLDivElement>(null);
   const mobile = useSyncExternalStore(subscribeWidth, () => narrow.matches);
 
   function start(message: string) {
+    pending.current?.abort();
+    pending.current = new AbortController();
     setBusy(true);
+    setRelationWarning("");
     setNotice(message);
     setFailed(undefined);
     setRows([]);
@@ -175,6 +194,7 @@ function TaskDesk({
 
   async function loadTasks(id: string, linkedTaskId?: string) {
     const current = start("Загрузка задач…");
+    const signal = pending.current!.signal;
     if (linkedTaskId) {
       openingLink.current = linkedTaskId;
       setOpeningLinkedTask(true);
@@ -185,12 +205,15 @@ function TaskDesk({
         if (current !== version.current) return;
         setProjectId(saved.projectId);
       }
-      void request("taskRelations", { projectId: id })
+      void readRelations(id, signal)
         .then(({ relations }) => {
           if (current === version.current) setRelations(relations);
         })
-        .catch(() => undefined);
-      const { tasks, columns, includeSubtasks } = await request("tasks", { projectId: id });
+        .catch(() => {
+          if (current === version.current)
+            setRelationWarning("Не удалось загрузить связи. Задачи показаны плоским списком.");
+        });
+      const { tasks, columns, includeSubtasks } = await readBoard(id, signal);
       if (current !== version.current) return;
       setIncludeSubtasks(includeSubtasks !== false);
       setRows(tasks);
@@ -216,10 +239,20 @@ function TaskDesk({
   async function refresh() {
     const current = start("Загрузка проектов…");
     try {
-      const result = await request("projects");
+      const result = await request("projects", undefined, {
+        signal: pending.current!.signal,
+        timeoutMs: 110000,
+      });
       if (current !== version.current) return;
-      setProjects(result.projects);
-      const project = result.projects.find((entry) => entry.id === projectId) ?? result.projects[0];
+      setCatalog(result);
+      const project = projectId
+        ? result.projects.find((entry) => entry.id === projectId)
+        : result.projects[0];
+      if (projectId && !project) {
+        setNotice("Выбранный проект недоступен. Обновите список или выберите другой проект.");
+        setFailed("projects");
+        return;
+      }
       if (project) await loadTasks(project.id);
       else {
         setProjectId("");
@@ -238,8 +271,58 @@ function TaskDesk({
     void refresh();
     return () => {
       version.current++;
+      pending.current?.abort();
     };
   }, []);
+
+  const refreshRow = useCallback(
+    (fresh: TaskCard) => {
+      // Перемещение в другую колонку не должно переключить открытую карточку на соседнюю.
+      setSelected((id) => id || fresh.id);
+      setRows((current) => {
+        const row = current.find((item) => item.id === fresh.id);
+        if (!row) return current;
+        if (
+          row.status === fresh.status &&
+          row.key === fresh.key &&
+          row.title === fresh.title &&
+          row.priority === fresh.priority &&
+          row.dueDate === fresh.dueDate &&
+          row.mine === fresh.mine &&
+          row.assignee === fresh.assignee
+        )
+          return current;
+        const {
+          key,
+          title,
+          status,
+          statusName,
+          bucket,
+          priority,
+          dueDate,
+          mine,
+          assignee,
+          assigned,
+          assigneeImage,
+        } = fresh;
+        const knownStatus = [...columns, ...backlog].some((column) => column.id === status);
+        const next = {
+          ...row,
+          key,
+          title,
+          priority,
+          dueDate,
+          mine,
+          assignee,
+          assigned,
+          assigneeImage,
+          ...(knownStatus ? { status, statusName, bucket } : {}),
+        };
+        return current.map((item) => (item.id === fresh.id ? next : item));
+      });
+    },
+    [columns],
+  );
 
   function showTask(id: string, entries: TaskRow[]) {
     const bucket = entries.find((task) => task.id === id)?.bucket;
@@ -268,11 +351,8 @@ function TaskDesk({
           (task.key + " " + task.title).toLocaleLowerCase().includes(search),
       )
     : rows;
-  const visible = matching.filter(
-    (task) =>
-      task.bucket === scope &&
-      (filtered || includeSubtasks || !relations.length || !task.isSubtask),
-  );
+  const scoped = matching.filter((task) => task.bucket === scope);
+  const visible = filtered || includeSubtasks ? scoped : topLevelRows(scoped, relations);
   const task = selected
     ? rows.find((task) => task.id === selected)
     : !mobile
@@ -280,8 +360,13 @@ function TaskDesk({
       : undefined;
   const taskId = detailDismissed ? "" : selected || task?.id || "";
   const detailOpen = openingLinkedTask || (mobileDetail && !!taskId);
-  const message =
-    notice || (filtered && !visible.length ? "По этому фильтру задач не найдено." : "");
+  const message = [
+    notice || (filtered && !visible.length ? "По этому фильтру задач не найдено." : ""),
+    catalog.warning,
+    relationWarning,
+  ]
+    .filter(Boolean)
+    .join(" ");
   const retry =
     failed === "projects"
       ? refresh
@@ -294,7 +379,7 @@ function TaskDesk({
     <div ref={desk} className="task-desk min-h-0 w-full" data-detail-open={detailOpen}>
       <div className="task-pane flex min-h-0 min-w-0 flex-col border-r">
         <TaskToolbar
-          projects={projects}
+          projects={catalog.projects}
           projectId={projectId}
           busy={busy}
           scope={scope}
@@ -342,14 +427,15 @@ function TaskDesk({
         <PanelFooter appearance={appearance} account={account} />
       </div>
       <TaskDetail
-        key={taskId}
+        key={JSON.stringify([projectId, taskId, linkRevision])}
+        draftScope={draftScope}
         taskId={taskId}
         projectId={projectId}
-        projects={projects}
+        catalog={catalog}
         rows={rows}
-        columns={columns}
+        columns={[...columns, ...backlog]}
         onOpenTask={openLinkedTask}
-        column={task && [...columns, ...backlog].find((column) => column.id === task.status)}
+        onLoaded={refreshRow}
         focusHeading={Boolean(taskId && headingFocusId === taskId)}
         openingLinkedTask={openingLinkedTask}
         mobileOpen={mobile && detailOpen}

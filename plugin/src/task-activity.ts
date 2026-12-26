@@ -39,9 +39,10 @@ function describeActivity(event: TaskEvent, columns: ReadonlyMap<string, string>
 export async function loadActivity(
   config: Config, taskId: string, workspaceId: string,
   currentUser: { id: string; name: string }, columns: ReadonlyMap<string, string>,
+  warning?: (message: string) => void, signal?: AbortSignal,
 ): Promise<ActivityEntry[]> {
-  const [events, comments] = await Promise.allSettled([getActivity(config, taskId), getComments(config, taskId)])
-  if (events.status === 'rejected' && comments.status === 'rejected') throw events.reason
+  const [events, comments] = await Promise.allSettled([getActivity(config, taskId, signal), getComments(config, taskId, signal)])
+  signal?.throwIfAborted()
 
   const members = new Map<string, { name: string; image: string | null }>()
   const entries = new Map<string, ActivityEntry>()
@@ -57,7 +58,8 @@ export async function loadActivity(
   }
   if (!members.has(currentUser.id)) members.set(currentUser.id, { name: currentUser.name, image: null })
   if (activity.some(event => event.userId && !event.externalUserName && !members.has(event.userId))) {
-    const directory = await getWorkspaceActors(config, workspaceId).catch(() => undefined)
+    const directory = await getWorkspaceActors(config, workspaceId, signal).catch(() => undefined)
+    signal?.throwIfAborted()
     for (const [id, person] of directory ?? []) if (!members.has(id)) members.set(id, person)
   }
 
@@ -71,6 +73,13 @@ export async function loadActivity(
       authorImage: event.externalUserName ? '' : existing?.authorImage ?? kaneoAvatarUrl(config, author?.image ?? null),
       body: event.type === 'comment' ? event.content : describeActivity(event, columns),
     })
+  }
+  if (events.status === 'rejected') {
+    if (!entries.size) throw events.reason
+    warning?.('Не удалось загрузить события задачи. Показаны только комментарии.')
+  } else if (comments.status === 'rejected') {
+    if (!entries.size) throw comments.reason
+    warning?.('Не удалось загрузить комментарии. История задачи может быть неполной.')
   }
   return [...entries.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
 }

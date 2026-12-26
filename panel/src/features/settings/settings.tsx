@@ -5,11 +5,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/cn";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
-import type { PanelState, ProjectLink, ProjectRef } from "../../../../plugin/src/protocol";
+import type { PanelState, ProjectLink } from "../../../../plugin/src/protocol";
 import { Field, IconButton, Picker, projectGroups, Status, type Choice } from "../../app/controls";
 import { segmentedGroupClass, segmentedItemClass } from "../../app/segmented-control";
 import { describeError, request } from "../../integration/orca/bridge";
-import { defaultPattern, idToken, resolveLink } from "./project-links";
+import { defaultPattern, idToken, resolveLink, type ProjectCatalog } from "./project-links";
 
 const compactButton = "h-7 px-2.5 text-xs sm:h-7 sm:text-xs";
 const compactInput = "h-7 [&_[data-slot=input]]:h-full [&_[data-slot=input]]:text-[13px]";
@@ -19,10 +19,12 @@ export function Settings({
   connection,
   onBack,
   onConnection,
+  onLinksChanged,
 }: {
   connection: PanelState;
   onBack: () => void;
   onConnection: (action: () => Promise<PanelState>) => Promise<void>;
+  onLinksChanged: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("");
@@ -170,7 +172,7 @@ export function Settings({
         </TabsPanel>
         {connection.connected && (
           <TabsPanel value="links" className={settingsContent}>
-            <ProjectLinks />
+            <ProjectLinks onChange={onLinksChanged} />
           </TabsPanel>
         )}
       </Tabs>
@@ -178,9 +180,9 @@ export function Settings({
   );
 }
 
-function ProjectLinks() {
+function ProjectLinks({ onChange }: { onChange: () => void }) {
   const [data, setData] = useState<{
-    projects: ProjectRef[];
+    catalog: ProjectCatalog;
     orca: Choice[];
     links: ProjectLink[];
   }>();
@@ -197,8 +199,8 @@ function ProjectLinks() {
   useEffect(() => {
     let active = true;
     Promise.all([request("projects"), request("orcaProjects"), request("projectLinks")])
-      .then(([{ projects }, { projects: orca }, { links }]) => {
-        if (active) setData({ projects, orca, links });
+      .then(([catalog, { projects: orca }, { links }]) => {
+        if (active) setData({ catalog, orca, links });
       })
       .catch((error) => {
         if (active) setFeedback(describeError(error, "Не удалось загрузить привязки."));
@@ -221,10 +223,11 @@ function ProjectLinks() {
     ) : (
       <Status>Загружаем проекты…</Status>
     );
-  const { projects, orca, links } = data;
+  const { catalog, orca, links } = data;
+  const { projects } = catalog;
 
   function draft(kaneoId: string): ProjectLink {
-    const link = resolveLink(kaneoId, projects, orca, links);
+    const link = resolveLink(kaneoId, catalog, orca, links);
     return { kaneoId, orcaId: link?.orcaId ?? "", pattern: link?.pattern ?? defaultPattern };
   }
 
@@ -249,7 +252,8 @@ function ProjectLinks() {
     setFeedback("");
     try {
       const result = await action();
-      setData({ projects, orca, links: result.links });
+      setData({ catalog, orca, links: result.links });
+      onChange();
       closeEditor();
     } catch (error) {
       setFeedback(describeError(error, "Не удалось изменить привязку."));
@@ -259,7 +263,7 @@ function ProjectLinks() {
   }
 
   const rows = projects.flatMap((project) => {
-    const link = resolveLink(project.id, projects, orca, links);
+    const link = resolveLink(project.id, catalog, orca, links);
     return link ? [{ project, link }] : [];
   });
   return (
@@ -277,9 +281,11 @@ function ProjectLinks() {
         </IconButton>
       </div>
       <p className="text-xs leading-relaxed text-muted-foreground">
-        Проекты с одинаковыми названиями связываются автоматически. Ручная привязка имеет приоритет.
+        Автоматическая привязка работает при единственном совпадении названия в обеих системах.
+        Ручная привязка имеет приоритет.
       </p>
       {!orca.length && <Status>В Orca пока нет проектов.</Status>}
+      {catalog.warning && <Status>{catalog.warning}</Status>}
       {rows.length ? (
         <ul className="divide-y divide-border/60 rounded-lg border border-border/80 bg-card">
           {rows.map(({ project, link }) => (
@@ -295,7 +301,11 @@ function ProjectLinks() {
                       auto
                     </Badge>
                   )}
-                  <code className="break-all text-xs text-muted-foreground">{link.pattern}</code>
+                  <code className="break-all text-xs text-muted-foreground">
+                    {links.some((row) => row.kaneoId === project.id)
+                      ? link.pattern
+                      : "Шаблон Kaneo или task/{id}"}
+                  </code>
                 </div>
               </div>
               <Button
