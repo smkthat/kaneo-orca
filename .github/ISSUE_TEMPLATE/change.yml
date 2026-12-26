@@ -1,0 +1,26 @@
+name: Proposed change
+description: Explain the workflow and how to verify the result.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use public links and synthetic examples. Leave private task details,
+        internal discussions and credentials out of the report.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Who is affected and what do they need to do?
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: How would a reviewer verify success?
+      description: Describe the outcome and the limits of the change.
+    validations:
+      required: true
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Compatibility, permissions and data handling
+      description: Mention host requirements, read-only access and any data sent to agents.

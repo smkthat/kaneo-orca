@@ -1,143 +1,269 @@
 ---
-title: "Kaneo для Orca"
-description: "Панель задач Kaneo, привязки проектов и передача контекста в Orca."
+title: "Kaneo for Orca"
+description: "Install the panel, browse Kaneo tasks and send instructions to an Orca agent."
 status: draft
-version: "0.7.0"
-date: 2026-12-12
-reason: "Добавлены подзадачи, связи, активность и меню действий карточки."
+version: "0.10.0"
+date: "2026-12-26"
+reason: "Document macOS and Linux coverage, update approval, empty chats and local branch names."
 tags: [orca, kaneo, reference]
 ---
 
-# Kaneo для Orca
+# Kaneo for Orca
 
-Панель показывает список Kaneo с группами по колонкам, вложенными подзадачами
-и подробностями карточки. В бэклоге видны запланированные и архивные задачи.
-Поиск по номеру и названию раскрывается по нажатию на лупу. Кнопка с иконкой
-пользователя оставляет задачи, назначенные на владельца ключа. Из карточки
-можно отправить задачу и поручение в выбранный чат Orca.
+[English](README.md) · [Русский](README.ru.md)
 
-В шапке карточки номер задачи открывает список задач проекта, а значок
-ветки копирует имя ветки по шаблону Kaneo. В меню **…** доступны копирование
-номера, названия и Markdown. Под описанием показаны подзадачи, связи,
-комментарии и системные события. Связанные карточки открываются в панели.
+Browse your Kaneo board in Orca Desktop, send a task to an open local chat
+or create a Git worktree. **The plugin has read-only access to Kaneo.**
+To edit a task, open it in Kaneo or ask an agent to make the change.
+The agent looks up the task by ID or URL using its own MCP server, CLI,
+SDK or another tool it can access.
 
-## Загрузка в Orca
+The panel currently uses Russian labels. This guide includes the labels
+you need to find the controls.
 
-Нужны Orca Desktop 1.4.282 или новее и доступ к API вашего экземпляра Kaneo. В
-корне этого репозитория выполните:
+## Install or update
+
+The manifest requires Orca Desktop 1.4.282 or later. Chat delivery also
+requires `agent send`. The two target platforms are macOS and Linux.
+Use `orca` on macOS and replace it with `orca-ide` on Linux throughout
+this guide. For a custom installation, set `ORCA_CLI_COMMAND` in Orca's
+environment to the executable path without arguments.
+
+Extract the ZIP to a directory you can keep. From the directory containing
+`plugin/`, inspect the manifest, content hash and requested permissions.
 
 ```bash
 orca plugin inspect ./plugin --json
-orca plugin dev load ./plugin --json
 ```
 
-Первая команда показывает состав и доступы, вторая регистрирует папку для
-разработки. Если Orca показывает `approval_required`, проверьте список
-доступов и используйте предложенную Orca команду с отпечатком текущей версии.
-Код работает в Node.js с правами вашего пользователя. Плагину нужны
-`secrets:own` для хранения подключения и `storage:own` для темы панели.
+The trusted worker runs commands as your OS user. It stores connection
+details and manual project links in `secrets:own`, and theme preferences
+and worktree links in `storage:own`. Verify the source of the build
+before approving installation.
 
-Чтобы открыть панель:
+```bash
+orca plugin install ./plugin --json
+```
+
+If Orca returns `approval_required`, review the permissions and run the
+command it provides with the fingerprint of this build. Open the panel
+after installation.
 
 ```bash
 orca plugin open local.kaneo --panel kaneo --json
 ```
 
-В Kaneo создайте отдельный ключ в **Настройки → Аккаунт → Разработчик**
-(`/dashboard/settings/account/developer`). Введите его в форме подключения
-панели. Для обычной установки адрес API и веб-приложения совпадают, например
-`https://kaneo.example.org`. При раздельной установке укажите адрес каждого
-сервиса. В адресе API допускается окончание `/api`. При работе через HTTP
-поддержан loopback. Плагин хранит ключ в Secrets Orca. Кнопка «Отключить
-аккаунт» удаляет локальное подключение. Сам ключ можно отозвать в Kaneo.
+To update a folder installation, keep a separate copy of the old folder
+for rollback. Replace the entire `plugin/` directory at its original path
+with the new version. Copy the update into Orca and check the installed version.
 
-## Привязки проектов
+```bash
+orca plugin update local.kaneo --json
+orca plugin list --json
+```
 
-Откройте **Настройки → Привязки проектов**. Если в Orca есть один проект с
-таким же названием, плагин свяжет его с проектом Kaneo автоматически.
-Чтобы задать другую пару или настроить шаблон ветки, нажмите **+** либо
-**Изменить** рядом с существующей привязкой.
+If `needsReconsent` is `true`, run `orca plugin enable local.kaneo --json`.
+Review the permissions and the new fingerprint before following Orca's
+approval instructions. Run `orca plugin list --json` again to verify that
+the plugin is enabled.
 
-Проекты Kaneo в списке сгруппированы по рабочим пространствам. Бейдж
-`auto` отмечает автоматическую привязку. Кнопка `id` под полем добавляет
-`{id}` в конец шаблона или переносит туда уже вставленную переменную.
+To pause the plugin, run `orca plugin disable local.kaneo --json`.
+If the list shows a different plugin key, use it in place of `local.kaneo`.
 
-Шаблон по умолчанию — `task/{id}`. Например, для карточки `INFRA-2` он
-даёт `task/infra-2`. В обеих формах можно сменить подставленный проект.
-При создании дерева можно также отредактировать имя ветки.
+## Connect to Kaneo
 
-## Отправка задачи в чат
+Create a dedicated API key under **Settings → Account → Developer**
+(`/dashboard/settings/account/developer`). Where scoped permissions are
+available, grant read access to `workspace`, `project`, `task` and `label`.
+A successful connection check confirms the account. Project and label
+visibility depends on the permissions granted.
 
-В карточке нажмите значок **Отправить в чат**, укажите проект Orca, выберите
-открытый локальный чат этого проекта и напишите поручение. По кнопке
-**Отправить** плагин снова читает
-карточку из Kaneo и отправляет её вместе с поручением. Orca подтверждает
-приём сообщения. При неопределённом результате проверьте чат перед повтором.
+In the panel settings, enter the web and API addresses. They often share
+the same origin, such as `https://kaneo.example.org`. Separate addresses
+are supported. The API URL may end in `/api`. HTTP is limited to loopback.
 
-Для отправки нужна версия Orca с командой `orca agent send`.
+Orca stores the API key in Secrets. **Отключить аккаунт** disconnects the
+account and clears drafts. Project links and theme preferences stay available
+for the same account on this server. Revoke the key in Kaneo if needed.
 
-## Рабочее дерево из задачи
+## Browse tasks
 
-В карточке нажмите значок **Создать рабочее дерево**. Укажите проект,
-хост Orca и название. Можно задать базовую ветку, добавить ссылку на задачу
-или PR, выбрать агента, чат или терминал, модель, усилие и первое сообщение.
-URL карточки Kaneo прикрепляется к дереву. Чтобы передать описание в первое сообщение,
-включите «Передать карточку Kaneo агенту». По умолчанию дерево создаётся без
-агента, а скрипт подготовки пропускается.
+Search by task key or title in the current tab. The user icon filters
+the list to tasks assigned to you. **Бэклог** includes planned and archived
+tasks. Opening a task refreshes its details, relations and activity.
+The list also reflects the refreshed status.
 
-В дополнительных параметрах можно задать имя ветки, родительское дерево,
-заметку и запуск скрипта подготовки. Пустая базовая ветка использует
-настройку проекта. Пустое имя ветки оставляет выбор Orca. Выгрузка полная.
+Select the task key in the header to switch tasks. Use **…** to copy the
+key, title or Markdown. The arrow opens the task in Kaneo. If some requests
+fail, the panel still shows the data it can load. On servers without
+project-wide task relations, the list stays flat.
 
-## Оформление
+## Link projects
 
-Панель использует компоненты, палитры и шрифты Geist и Geist Mono из
-Kaneo 2.52.0. В футере рядом с версией плагина переключатель с луной и
-солнцем выбирает тёмную или светлую тему, иконка монитора включает системную.
-По умолчанию включена тёмная. Orca хранит выбор отдельно
-для каждого аккаунта и адреса API Kaneo. Режим веб-клиента Kaneo хранится
-в браузере и недоступен через API инстанса.
+Open **Настройки → Привязки проектов** to map a Kaneo project to one
+Orca project. The `auto` badge means the name is unique in both lists.
+If a manual link becomes unavailable, select the project explicitly.
+In the link editor, the `id` button moves `{id}` to the end of the pattern.
 
-## Исходники и сборка
+Copying a branch name and creating a worktree use the same order of precedence.
 
-- [vendor/kaneo/](vendor/kaneo/) содержит исходники выбранных компонентов,
-  стилей, логотипа и лицензии. Версия, SHA и хеши импортированных файлов
-  указаны в [upstream.json](vendor/kaneo/upstream.json).
-- [panel/src/](panel/src/) содержит экраны, логику форм, мост к Orca и
-  применение темы. Vite+ и React Compiler собирают панель в `plugin/ui/`.
-- [plugin/](plugin/) содержит манифест, worker, готовую панель и лицензии.
-  Запросы к Kaneo, чаты и создание дерева обслуживает worker.
+1. The saved manual pattern, such as `feature/{id}`.
+2. The Kaneo integration pattern, if available and valid.
+3. The fallback `task/{id}`, which gives `task/app-1` for `APP-1`.
 
-Orca загружает готовую папку `plugin/` без Node-пакетов. Для пересборки
-нужны Node.js `^24.15.0 || >=26.0.0` и pnpm 12.18.0. Выполните в корне проекта:
+## Send instructions to a chat
+
+Orca Desktop 1.4.323 may omit empty chats from the list. If the intended
+chat is missing, reopen the form after the chat has its first message.
+
+Select **Отправить в чат**, choose an open local chat, enter the instruction
+and review the recipient and preview. To quote the description, select
+**Выбрать фрагмент**, highlight the text and choose **Добавить выделенное**.
+A message without a quote looks like this.
+
+```text
+Kaneo APP-1
+https://kaneo.example.org/dashboard/workspace/w/project/p/task/t123
+
+Review the latest comments and suggest a plan.
+```
+
+Only **Отправить** sends the message. Before sending, the worker checks the
+task, the selected text and the chat's project again. The full description,
+comments and API key stay out of the automatic message. Message text passes
+through local CLI arguments. Keep secrets out of it.
+
+The panel keeps drafts in memory for each task and form while you switch
+between cards. Cancelling, confirmed delivery or a connection change clears
+the draft. The limits are 4,000 characters for a chat instruction, 4,000
+for the quote and 8,000 for the initial worktree instruction.
+
+## Create a worktree
+
+Select **Создать рабочее дерево**. Check the environment, project, host
+and name. Expand **Дополнительно** to edit the branch, choose a parent
+worktree, add a note or change setup options. An empty base branch uses
+the project default. Clear the new branch field to let Orca choose it.
+By default, the agent and setup script stay off.
+
+**Связанная задача или PR** accepts links supported by Orca and Jira keys.
+GitHub issues also accept the short form `#123`. To include the Kaneo
+task key and link in the initial agent message, select **Передать номер
+и ссылку на задачу**. You can then quote a passage and preview the message.
+
+After creation, the panel shows the actual branch, how the agent started
+and whether Orca accepted the message. Local branches appear as short names
+such as `feature/app-1` even if Orca returns `refs/heads/feature/app-1`.
+Reopening the task checks up to ten
+recently created worktrees by ID. Links are scoped to the server, account,
+project and task. When Orca returns an incomplete list, a missing entry
+shows **Статус неизвестен**.
+
+## Recover an unconfirmed action
+
+For a chat or a worktree without an agent, the plugin can look up the
+previous result once using the original request ID and arguments.
+It never retries an agent launch automatically. If the worktree exists
+but delivery is unconfirmed, the text stays in the task card. Check the
+agent first. If needed, copy the instructions into the existing worktree
+and choose **Убрать черновик**.
+
+If a receipt is lost, check whether the message or worktree already exists.
+Confirm that check in the form before trying again. A receipt means Orca
+accepted or queued the message. Check the chat for the agent's result.
+
+## Appearance
+
+The panel uses components, colors and the Geist and Geist Mono fonts from
+Kaneo 2.52.0. Use the moon or sun in the footer for dark or light mode,
+or the monitor to follow the system. Dark mode is the default. Orca stores
+the choice per account and Kaneo API address. Kaneo's web theme lives
+in the browser and is unavailable through the server API.
+
+## Source and build
+
+- [vendor/kaneo/](vendor/kaneo/) holds selected components, styles, the logo
+  and license. [upstream.json](vendor/kaneo/upstream.json) records the source
+  version, commit and file hashes.
+- [panel/src/](panel/src/) contains the screens, forms, Orca bridge and theme
+  logic. Vite+ and React Compiler build the panel into `plugin/ui/`.
+- [plugin/](plugin/) contains the manifest, worker, built panel and licenses.
+  The worker handles Kaneo requests, chat delivery and worktree creation.
+
+Orca loads the ready-to-use `plugin/` folder without installing dependencies.
+To build from source, use Node.js `^24.15.0 || >=26.0.0` and pnpm 12.18.0.
+From the repository root, install locked dependencies, check the imported
+files, lint the source, build the panel and run the portable tests.
+
+```bash
+pnpm install --frozen-lockfile
+node scripts/check-upstream.mjs
+pnpm run lint
+pnpm run build
+pnpm run test:portable
+```
+
+The build replaces the generated files in `plugin/ui/` and copies licenses.
+Use `pnpm dev` to rebuild on changes. With Google Chrome installed, test the
+built panel using local files, synthetic data and a simulated Orca bridge.
+
+```bash
+pnpm run test:panel
+```
+
+On a machine with Orca, generate host types, check TypeScript for the panel
+and worker, run the worker tests and validate the plugin. On Linux, replace
+the last two commands with `orca-ide plugin test ./plugin --json` and
+`orca-ide plugin check ./plugin --json`, respectively.
 
 ```bash
 orca plugin types ./plugin --json
-pnpm install --frozen-lockfile
-pnpm build
-pnpm typecheck
+pnpm run typecheck
 pnpm test
 pnpm check
 ```
 
-Команды генерируют типы Orca, пересобирают только `plugin/ui/`, обновляют
-лицензии, проверяют оба проекта TypeScript, тестируют worker и проверяют
-хеши исходников и манифест. `pnpm dev` пересобирает панель при изменении
-исходников.
+To load the source folder in development mode, run
+`orca plugin dev load ./plugin --json`. To package a build, run
+`python3 scripts/package.py`. The script writes a ZIP containing
+`plugin/` and a separate SHA-256 checksum to `dist/`. The archive contains
+the worker, manifest, panel and licenses.
 
-### Обновление компонентов Kaneo
+### Test coverage and limits
 
-Получите тег релиза в checkout Kaneo, проверьте изменения импортируемых
-файлов и обновите `tag` и `commit` в `vendor/kaneo/upstream.json`. Из корня
-репозитория плагина запустите `node scripts/sync-kaneo.mjs ../kaneo-upstream`.
-Скрипт копирует только перечисленные файлы из закреплённого Git-коммита
-и пересчитывает их хеши. Сверьте зависимости с lockfile релиза и выполните
-сборку и проверки. В `vite.config.ts` задаётся адаптация селектора темы
-Kaneo к атрибуту изолированной панели.
+Tests simulate 500 tasks including the archive, large responses, partial
+failures and cancellation. The worker transfers the board and relations
+in chunks up to 768 KiB. Each data set can use up to 16 chunks. Cursors
+expire after 60 seconds. The panel reports an error if a limit is exceeded.
 
-## Связанные документы
+[CI](.github/workflows/check.yml) runs portable Node.js tests on macOS and
+Linux. Linux also covers the build, licenses, browser scenarios and packaging.
+The 0.3.0 desktop checks ran on macOS with Orca 1.4.323. The Linux
+container checks cover the build and tests. Desktop installation, chat
+delivery and worktree creation on Linux still need verification.
 
-- [Манифест плагина](plugin/orca-plugin.json).
-- [Типы запросов панели к worker](plugin/src/protocol.ts).
-- [SDK плагинов Orca](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-host-api.md).
-- [Kaneo 2.52.0](https://github.com/usekaneo/kaneo/tree/v2.52.0).
+The 0.3.0 worker was tested against Kaneo 2.50.0, 2.52.0 and 2.53.0 with
+read-only keys. Checks covered the board, backlog, task details, relations
+and comments. The Kaneo version in `vendor/` identifies the UI source.
+
+### Update Kaneo components
+
+Fetch the release tag in a Kaneo checkout, review changes to imported files
+and update `tag` and `commit` in `vendor/kaneo/upstream.json`. From the
+plugin repository root, run `node scripts/sync-kaneo.mjs ../kaneo-upstream`.
+The script copies only the listed files from the pinned Git commit and
+recalculates their hashes. Compare dependencies with the release lockfile,
+then rebuild and run the checks. The theme selector in `vite.config.ts`
+adapts Kaneo styles to the isolated panel.
+
+## Related documents
+
+- [Contributing](CONTRIBUTING.md) covers branches, checks and review.
+- [Agent instructions](AGENTS.md) cover project rules and approval boundaries.
+- [Changelog](CHANGELOG.md) lists changes by version.
+- [Plugin manifest](plugin/orca-plugin.json) declares permissions and entry points.
+- [Panel protocol](plugin/src/protocol.ts) defines requests to the worker.
+- [Orca plugin SDK](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-host-api.md)
+  describes the host interface.
+- [Kaneo 2.52.0](https://github.com/usekaneo/kaneo/tree/v2.52.0)
+  supplies the upstream components.
