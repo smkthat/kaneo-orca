@@ -142,8 +142,13 @@ export function useBoardViews(projectId: string, tree: string[] | null | undefin
 
   const query = withTree(selection.query, tree);
   useLayoutEffect(() => {
-    if (query !== selection.query) setSelection({ ...selection, query });
-  }, [query, selection]);
+    if (query === selection.query) return;
+    setSelection({ ...selection, query });
+    // Clear the last ad hoc tree filter, leaving named views and other conditions intact.
+    if (!selection.activeId && board?.query.quick === "activeTree") {
+      void save({ kind: "query", query: { ...board.query, quick: "all" } });
+    }
+  }, [query, selection, board, save]);
 
   function choose(next: ReturnType<typeof empty>) {
     const normalized = withTree(next.query, tree);
@@ -171,7 +176,7 @@ export function useBoardViews(projectId: string, tree: string[] | null | undefin
     onManage: (change: ViewAction) => save(change),
     onQuery: (next: WorkflowQuery) => choose({ query: next, activeId: "" }),
     onView: (id: string) => { if (board) choose(selectView(board, selection.activeId, id)); },
-    favorite: (taskId: string) => void save({ kind: "favorite", taskId }),
+    favorite: (taskId: string) => void save({ kind: "favorite", taskId, pinned: !board?.pinned.includes(taskId) }),
     visit: useCallback((taskId: string) => { void save({ kind: "visit", taskId }); }, [save]),
   };
 }

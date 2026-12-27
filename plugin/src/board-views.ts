@@ -43,8 +43,11 @@ export async function readViews(storage: OrcaWorkerApi['storage'], account: stri
         const { taskId } = change
         if (!id(taskId)) throw new Error('Не указана задача.')
         if (change.kind === 'visit') next.recent = [taskId, ...board.recent.filter(t => t !== taskId)].slice(0, 12)
-        else next.pinned = board.pinned.includes(taskId)
-          ? board.pinned.filter(t => t !== taskId) : [...board.pinned, taskId]
+        else {
+          if (typeof change.pinned !== 'boolean') throw new Error(invalid)
+          if (change.pinned === board.pinned.includes(taskId)) return current
+          next.pinned = change.pinned ? [...board.pinned, taskId] : board.pinned.filter(t => t !== taskId)
+        }
         break
       }
       case 'create':

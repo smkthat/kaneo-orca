@@ -141,6 +141,10 @@ export function installOrca({ partial = false, rows, boardTree = false, workspac
               projectId: project.id,
             };
           case "boardViews":
+            if (fixture.delayViews) {
+              fixture.delayViews = false;
+              await new Promise(resolve => { fixture.finishRead = resolve; });
+            }
             return structuredClone(board(input.projectId));
           case "changeBoardViews": {
             fixture.boardWrites.push(input.change.kind);
@@ -150,7 +154,7 @@ export function installOrca({ partial = false, rows, boardTree = false, workspac
             const id = change.taskId;
             const present = current.pinned.includes(id);
             if (change.kind === "query") current.query = { ...change.query, text: "" };
-            if (change.kind === "favorite") current.pinned = present
+            if (change.kind === "favorite" && change.pinned !== present) current.pinned = present
               ? current.pinned.filter(t => t !== id) : [...current.pinned, id];
             if (change.kind === "visit") current.recent = [id, ...current.recent.filter(t => t !== id)].slice(0, 12);
             if (change.kind === "create") current.views.push({ ...change, id: "v" + current.revision });

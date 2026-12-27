@@ -767,6 +767,35 @@ async function checkTreeLinks(browser, width) {
   await page.close();
 }
 
+/** Delay the external refresh so that both panels act on the same initially empty star. */
+async function checkConcurrentViews(browser) {
+  const page = await browser.newPage({ viewport: { width: 1180, height: 900 }, reducedMotion: "reduce" });
+  page.setDefaultTimeout(5000);
+  await page.route("**/*", servePanel);
+  await page.addInitScript(installOrca, { pin: "p", boardTree: true });
+  await page.goto(origin);
+  const tree = button(page, "С этим деревом: подтверждённые связи");
+  await tree.click();
+  await page.waitForFunction(() => window.fixture.views.p.query.quick === "activeTree");
+  await page.reload();
+  await page.waitForFunction(() => window.fixture.reverseReads > 0);
+  await page.getByRole("heading", { name: "Разобрать отзывы" }).waitFor();
+  assert.equal(await tree.getAttribute("aria-pressed"), "true");
+  await page.evaluate(() => {
+    window.fixture.delayViews = true;
+    window.fixture.changeBoard();
+  });
+  await page.waitForFunction(() => !!window.fixture.finishRead);
+  await button(page, "Добавить в избранное").click();
+  await page.evaluate(() => window.fixture.finishRead());
+  await button(page, "Убрать из избранного").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.fixture.views.p.pinned), ["t2"]);
+  await page.evaluate(() => window.fixture.focus("ambiguous"));
+  await page.waitForFunction(() => window.fixture.views.p.query.quick === "all");
+  assert.equal(await tree.isDisabled(), true);
+  await page.close();
+}
+
 async function checkViewNavigation(browser) {
   const page = await browser.newPage({ viewport: { width: 1180, height: 900 }, reducedMotion: "reduce" });
   page.setDefaultTimeout(5000);
@@ -909,6 +938,7 @@ async function checkBoardViews(browser, width) {
 
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
+  await checkConcurrentViews(browser);
   await checkViewNavigation(browser);
   for (const width of [320, 1180]) await checkBoardViews(browser, width);
   await checkLinkNavigation(browser);

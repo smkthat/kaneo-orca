@@ -92,12 +92,13 @@ export function useWorkspaceNavigation(
       const settings = await request("workflowPreferences", undefined, { signal });
       if (signal.aborted) return;
       setPrefs(settings);
+      if (blocked) return;
       if (settings.pin && !projects.some(project => project.id === settings.pin)) {
         setFocus(null);
         setWarning("Закреплённый проект недоступен. Открепите его или обновите список.");
         return;
       }
-      if (blocked || !projects.length) return;
+      if (!projects.length) return;
       if (settings.pin && settings.pin !== current) {
         setFocus(null);
         await navigate(settings.pin, signal);

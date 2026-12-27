@@ -54,7 +54,10 @@ export type ViewAction =
   | { kind: 'rename'; id: string; name: string }
   | { kind: 'delete'; id: string }
   | { kind: 'default'; id: string }
-export type BoardChange = ViewAction | { kind: 'query'; query: WorkflowQuery } | { kind: 'favorite' | 'visit'; taskId: string }
+export type BoardChange = ViewAction
+  | { kind: 'query'; query: WorkflowQuery }
+  | { kind: 'favorite'; taskId: string; pinned: boolean }
+  | { kind: 'visit'; taskId: string }
 export type BoardViews = {
   revision: string; query: WorkflowQuery; views: SavedView[]; defaultId: string; pinned: string[]; recent: string[]
 }
