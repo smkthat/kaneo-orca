@@ -68,6 +68,19 @@ export function installOrca({ partial = false, rows, delayViews = false, boardTr
   }
   const fixture = {
     manual: [],
+    navigations: [],
+    actions: [],
+    showNavigation(mode, accept = true) {
+      const entry = (projectId, taskId, key, primary) => ({ projectId, taskId, key, title: "", primary });
+      const entries = mode === "search" || mode === "setup" || mode === "migrate" ? []
+        : [entry("q", "t2", "PLAN-2", true), entry("p", "t1", "APP-1", false)];
+      const target = { connectionId: fixture.connectionId, projectId: "q", branch: "feat/APP-2", entries,
+        focus: "a", revision: "links", tree: { id: "tree", hostId: "local", environment: "local", projectId: "repo" }, mode };
+      fixture.navigation = { id: String(fixture.navigations.length + 1), intent: "links", target };
+      fixture.allow = accept;
+      fixture.offer = fixture.navigation;
+      emit("navigation.probe", {});
+    },
     delayViews, connectionId: "a",
     reconnect() {
       fixture.connectionId = "b";
@@ -149,6 +162,30 @@ export function installOrca({ partial = false, rows, delayViews = false, boardTr
               webUrl: "https://demo.invalid",
               projectId: project.id,
             };
+          case "navigationReady": {
+            const offer = fixture.offer;
+            fixture.offer = null;
+            return structuredClone(offer ?? null);
+          }
+          case "navigationAccept":
+            fixture.navigations.push(input.id);
+            return { accepted: fixture.allow && input.id === fixture.navigation.id };
+          case "navigationRefresh": {
+            const { target } = fixture.navigation;
+            if (target.mode === "migrate") target.mode = "search";
+            return structuredClone(target);
+          }
+          case "navigationEdit": {
+            fixture.actions.push(input);
+            const { target } = fixture.navigation;
+            if (input.kind === "primary") {
+              for (const row of target.entries) row.primary = row.projectId === input.projectId && row.taskId === input.taskId;
+            } else {
+              target.mode = "card";
+              target.entries = [{ projectId: input.projectId, taskId: input.taskId, primary: true, key: "PLAN-2", title: "" }];
+            }
+            return structuredClone(target);
+          }
           case "boardViews":
             if (fixture.delayViews) {
               fixture.delayViews = false;

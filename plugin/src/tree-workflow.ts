@@ -18,6 +18,7 @@ import { identifyLocal } from './workspace-context.ts'
 type Connection = Config & { connectionId: string }
 type Services<C extends Connection> = {
   pages: ReturnType<typeof createBoardPages>['linkedWork']
+  changed?(): void
   connection(): Promise<C>
   account(config: C): string
   serialize<T>(action: () => Promise<T>): Promise<T>
@@ -78,7 +79,10 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
   const journal = creationJournal(storage)
   const reserve = (config: C, task: TaskSelection, target: Omit<TreeRef, 'id'>) =>
     journal.begin(account(config), task, target)
-  const notify = () => orca.panels.post('treeLinks.changed', {})
+  const notify = () => {
+    orca.panels.post('treeLinks.changed', {})
+    services.changed?.()
+  }
   const snapshot = (config: C) => serialize(() => loadIndex(storage, account(config)))
 
   async function importBoard(config: C, projectId: string, tasks: { id: string; key: string }[], signal: AbortSignal) {
@@ -89,12 +93,16 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
       const result = await migrateBoard(storage, scope, projectId, tasks, data, inventoryReader(cli), signal)
       signal.throwIfAborted()
       if (result.changed) await serialize(() => saveIndex(storage, scope, data, signal))
+      const wasIncomplete = failedImports.has(key)
       if (result.complete) failedImports.delete(key)
       else failedImports.add(key)
-      if (result.changed) notify()
+      if (result.changed || result.complete === wasIncomplete) notify()
     } catch {
       signal.throwIfAborted()
-      failedImports.add(key)
+      if (!failedImports.has(key)) {
+        failedImports.add(key)
+        notify()
+      }
     }
   }
 
@@ -180,10 +188,7 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     return choices(orca, cli, taskKey(summary, project), signal)
   })
 
-  orca.panels.handle('linkedTasks', async (input, request) => {
-    const signal = services.signal(request.signal)
-    const config = await connection()
-    const tree = input?.tree
+  async function reverse(config: C, tree: TreeRef, signal: AbortSignal) {
     if (!tree || ![tree.environment, tree.hostId, tree.projectId, tree.id].every(x => typeof x === 'string' && x)) {
       throw new Error('Укажите рабочее дерево.')
     }
@@ -199,8 +204,13 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     const primary = result.primary && visible.has(result.primary.projectId) ? result.primary : null
     if (complete) complete = await currentIndex(storage, scope, data)
     signal.throwIfAborted()
-    return { tasks, primary, connectionId: config.connectionId, revision: stamp(config, data), complete,
-      ...(!complete && { warning: incomplete }) }
+    return { data, links: { tasks, primary, connectionId: config.connectionId, revision: stamp(config, data), complete,
+      ...(!complete && { warning: incomplete }) } }
+  }
+
+  orca.panels.handle('linkedTasks', async (input, request) => {
+    const signal = services.signal(request.signal)
+    return (await reverse(await connection(), input?.tree, signal)).links
   })
 
   orca.panels.handle('confirmTreeCheck', async (input, request) => {
@@ -269,5 +279,5 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
       }
     }))
 
-  return { importBoard, reserve, created }
+  return { importBoard, reserve, created, reverse, edit }
 }

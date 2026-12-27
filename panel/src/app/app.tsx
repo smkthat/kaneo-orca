@@ -7,6 +7,8 @@ import type {
   TaskRelation,
   TaskRow,
 } from "../../../plugin/src/protocol";
+import { TreeNavigation } from "../features/tasks/tree-navigation";
+import { useNavigation } from "../integration/orca/use-navigation";
 import { useWorkspaceNavigation } from "../features/tasks/workspace-navigation";
 import { clearTaskDrafts, usePendingActions } from "../features/chat/task-drafts";
 import { readBoard, readRelations } from "../integration/orca/board";
@@ -34,7 +36,8 @@ function subscribeWidth(notify: () => void) {
 export function App() {
   const [connection, setConnection] = useState<PanelState>();
   const [error, setError] = useState("");
-  const [settings, setSettings] = useState(false);
+  const [settings, setSettings] = useState<"connection" | "links">();
+  const { offer, close } = useNavigation(connection?.connected && !settings ? connection.connectionId : "");
   const [revision, setRevision] = useState(0);
   const [linkRevision, setLinkRevision] = useState(0);
   const pendingEdit = useRef(false);
@@ -44,7 +47,7 @@ export function App() {
   function receive(next: PanelState) {
     clearTaskDrafts();
     setConnection(next);
-    setSettings(!next.connected);
+    setSettings(next.connected ? undefined : "connection");
     setRevision((value) => value + 1);
   }
 
@@ -102,9 +105,10 @@ export function App() {
           {settings && (
             <Settings
               key={revision}
+              initialTab={settings}
               connection={connection}
               onBack={() => {
-                setSettings(false);
+                setSettings(undefined);
                 requestAnimationFrame(() =>
                   document
                     .querySelector<HTMLButtonElement>('.task-pane [aria-label="Настройки"]')
@@ -116,19 +120,28 @@ export function App() {
             />
           )}
           {connection.connected && (
-            <div className={settings ? "hidden" : "flex min-h-0 flex-1"}>
+            <div inert={!!offer} className={settings ? "hidden" : "flex min-h-0 flex-1"}>
               <TaskDesk
                 key={revision}
-                settingsOpen={settings}
+                settingsOpen={!!settings || !!offer}
                 initialProject={connection.projectId}
                 connectionId={connection.connectionId}
                 linkRevision={linkRevision}
                 draftScope={connection.themeScope || "default"}
                 appearance={appearance}
                 account={connection.account}
-                onSettings={() => setSettings(true)}
+                onSettings={() => setSettings("connection")}
               />
             </div>
+          )}
+          {offer && (
+            <TreeNavigation
+              key={offer.id}
+              offer={offer}
+              draftScope={connection.themeScope || "default"}
+              onBack={close}
+              onSetup={() => { close(); setSettings("links"); }}
+            />
           )}
         </>
       )}

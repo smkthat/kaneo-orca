@@ -112,6 +112,15 @@ export type WorkspaceChoice = ProjectPair & { revision: string; action: 'confirm
 type Selection = { projectId: string }
 type ViewScope = Selection & { connectionId: string }
 export type TaskSelection = Selection & { taskId: string }
+export type NavigationIntent = 'primary' | 'links'
+export type NavigationEntry = TaskSelection & { key: string; title: string; primary: boolean }
+export type NavigationTarget = {
+  connectionId: string; focus: string; revision: string; tree: TreeRef
+  mode: 'card' | 'list' | 'search' | 'setup' | 'migrate'
+  projectId: string; branch: string; entries: NavigationEntry[]
+}
+export type NavigationOffer = { id: string; intent: NavigationIntent; target: NavigationTarget }
+export type NavigationGuard = Pick<NavigationTarget, 'connectionId' | 'focus' | 'revision'>
 export type MessageContext = { expectedKey: string; expectedUrl: string; excerpt: string }
 type Unconfirmed = { unconfirmed: true; message: string }
 export type LinkedTree = {
@@ -135,11 +144,16 @@ type LinkEdit = TaskSelection & { revision: string; edgeId: string }
 
 declare module 'orca' {
   interface PluginPanelEvents {
+    'navigation.probe': Record<string, never>
     'boardViews.changed': ViewScope & { revision: string }
     'treeLinks.changed': Record<string, never>
     'workflow.changed': { focusEpoch: number }
   }
   interface PluginRequests {
+    navigationReady: { input: { connectionId: string }; output: NavigationOffer | null }
+    navigationAccept: { input: { connectionId: string; id: string }; output: { accepted: boolean } }
+    navigationRefresh: { input: NavigationGuard & { intent: NavigationIntent }; output: NavigationTarget }
+    navigationEdit: { input: NavigationGuard & TaskSelection & { kind: 'link' | 'primary' }; output: NavigationTarget }
     boardViews: { input: ViewScope; output: BoardViews }
     changeBoardViews: { input: ViewScope & { revision: string; change: BoardChange }; output: BoardViews }
     workspaceContext: { output: FocusSnapshot }

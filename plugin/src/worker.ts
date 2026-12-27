@@ -6,6 +6,8 @@ import {
   normalizeApiUrl, normalizeWebUrl, taskWebUrl
 } from './api.ts'
 import type { Config, Project } from './api.ts'
+import { openKaneoPanel } from './orca-cli.ts'
+import { registerActiveTree, type NavigationHost } from './active-tree.ts'
 import { readAvatar } from './avatar.ts'
 import { registerTaskWorkflow } from './task-workflow.ts'
 import { createTaskReader, taskKey } from './task-reader.ts'
@@ -41,11 +43,17 @@ function accountScope(config: Connection) {
   return createHash('sha256').update(account).digest('hex')
 }
 
+let stop: (() => void) | undefined
 export default function activate(orca: OrcaWorkerApi) {
-  registerHandlers(orca, hostCli)
+  registerHandlers(orca, hostCli, { open: openKaneoPanel, onStop: fn => { stop = fn } })
+}
+export function deactivate() {
+  stop?.()
+  stop = undefined
 }
 
-export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
+export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli,
+  navigation?: NavigationHost & { onStop?(fn: () => void): void }) {
   const {
     createOrcaWorktree, listWorktreeEnvironments, listWorktreeOptions, listOrcaProjects,
     listChatGroups, sendChat, supportsChatSend,
@@ -132,8 +140,10 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
     return { key, url }
   }
 
+  let active: ReturnType<typeof registerActiveTree> | undefined
+  const changed = () => active?.refresh()
   const workflow = registerTaskWorkflow<Connection>(orca, cli, {
-    connection: requireConnection, account: accountScope, serialize: change, projects, signal: taskReader.readSignal,
+    changed, connection: requireConnection, account: accountScope, serialize: change, projects, signal: taskReader.readSignal,
   })
 
   orca.panels.handle('orcaProjects', async () => {
@@ -147,8 +157,16 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
   const pendingChats = new Set<string>()
   const treeWorkflow = registerTreeWorkflow<Connection>(orca, cli, {
     pages: boardPages.linkedWork,
-    connection: requireConnection, account: accountScope, serialize: change, projects, signal: taskReader.readSignal,
+    changed, connection: requireConnection, account: accountScope, serialize: change, projects, signal: taskReader.readSignal,
   })
+
+  if (navigation) {
+    active = registerActiveTree(orca, {
+      ...navigation, connection, account: accountScope, projects, signal: taskReader.readSignal,
+      workflow, trees: treeWorkflow,
+    })
+    navigation.onStop?.(active.stop)
+  }
 
   async function checkEnvironment(environment: string) {
     if (environment !== 'local' && !(await listWorktreeEnvironments()).some(row => row.id === environment)) {
@@ -249,6 +267,8 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
     catalog = null
     boardPages.clear()
     taskReader.clear()
+    active?.stop()
+    changed()
     orca.panels.post('connection.changed', {})
     return publicState(next)
   }))
@@ -257,14 +277,23 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
     catalog = null
     boardPages.clear()
     taskReader.clear()
+    active?.stop()
+    changed()
     orca.panels.post('connection.changed', {})
     return publicState(null)
   }))
   orca.panels.handle('projects', async (_, request) => {
     const signal = taskReader.readSignal(request.signal)
     let warning = ''
-    const result = await projects(await requireConnection(), true, message => { warning = message }, signal)
-    return { projects: result, ...(warning ? { warning } : {}) }
+    const config = await requireConnection()
+    try {
+      const result = await projects(config, true, message => { warning = message }, signal)
+      active?.checkProjects(result)
+      return { projects: result, ...(warning ? { warning } : {}) }
+    } catch (error) {
+      if (!signal.aborted) active?.unavailable()
+      throw error
+    }
   })
   orca.panels.handle('selectProject', input => change(async () => {
     const epoch = workflow.selectionEpoch()
@@ -280,7 +309,10 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
     signal.throwIfAborted()
     const pageScope = JSON.stringify([scope(config), project.id])
     if (input.cursor !== undefined) return boardPages.tasks(pageScope, requiredText(input.cursor, 'Курсор'))
-    const board = await taskReader.list(config, project, signal)
+    const board = await taskReader.list(config, project, signal).catch(error => {
+      if (!signal.aborted) active?.unavailable(project.id)
+      throw error
+    })
     signal.throwIfAborted()
     await treeWorkflow.importBoard(config, project.id, board.tasks, signal)
     signal.throwIfAborted()
@@ -301,14 +333,21 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
   })
   orca.panels.handle('detail', async (input, request) => {
     const { config, project, signal } = await readProject(input?.projectId, request.signal)
-    const task = await taskReader.get(config, project, requiredText(input?.taskId, 'Задача'), signal)
+    const taskId = requiredText(input?.taskId, 'Задача')
+    const task = await taskReader.get(config, project, taskId, signal).catch(error => {
+      if (!signal.aborted) active?.unavailable(project.id, taskId)
+      throw error
+    })
     signal.throwIfAborted()
     return { task }
   })
   orca.panels.handle('taskSupplement', async (input, request) => {
     const { config, project, signal } = await readProject(input?.projectId, request.signal)
     const taskId = requiredText(input?.taskId, 'Задача')
-    await getTaskSummary(config, project.id, taskId, signal)
+    await getTaskSummary(config, project.id, taskId, signal).catch(error => {
+      if (!signal.aborted) active?.unavailable(project.id, taskId)
+      throw error
+    })
     const knownProjects = await projects(config, false, undefined, signal)
     const workspaceProjects = new Map(knownProjects.filter(row => row.workspaceId === project.workspaceId)
       .map(row => [row.id, row]))

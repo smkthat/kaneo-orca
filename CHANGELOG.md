@@ -2,9 +2,9 @@
 title: "Kaneo for Orca changelog"
 description: "User-visible changes to the Kaneo plugin for Orca."
 status: active
-version: "1.6.0"
+version: "1.7.0"
 date: "2026-12-27"
-reason: "Record saved board views and quick filters."
+reason: "Describe navigation from an active local worktree."
 tags: [orca, kaneo, reference]
 ---
 
@@ -27,6 +27,9 @@ authors. Link the release heading to a tag comparison when tags exist.
 
 ### Features
 
+- [Open tasks from a worktree](README.md#open-tasks-from-a-worktree)
+  using the status item or commands. Choose a primary task or confirm
+  a link from search, then return to the original board and open form.
 - [Filter and sort the board](README.md#filters-and-saved-views), save views
   and choose a default for each project. Quickly find favorites, recent
   tasks or tasks linked to the active local worktree.

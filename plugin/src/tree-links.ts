@@ -69,6 +69,10 @@ export function sameTree(a: TreeRef, b: TreeRef) {
   return a.id === b.id && a.projectId === b.projectId && a.hostId === b.hostId && a.environment === b.environment
 }
 
+export function savedTaskKey(data: TreeIndex, task: TaskSelection) {
+  return data.labels[taskKey(task)] || task.taskId
+}
+
 export function labelTask(data: TreeIndex, task: TaskSelection, label: string) {
   data.labels[taskKey(task)] = label
 }

@@ -2,9 +2,9 @@
 title: "Kaneo for Orca"
 description: "Install the panel, browse Kaneo tasks and send instructions to an Orca agent."
 status: draft
-version: "0.13.0"
+version: "0.14.0"
 date: "2026-12-27"
-reason: "Explain saved views, favorites, recent visits and active worktree filters."
+reason: "Document active worktree commands, status and returning to a pinned board."
 tags: [orca, kaneo, reference]
 ---
 
@@ -283,6 +283,30 @@ a primary for conflicting links after verifying the tree. Previously evicted
 records cannot be restored. If local storage fills up during an update, the
 last complete revision stays readable and creation is never repeated.
 
+## Open tasks from a worktree
+
+The Kaneo status item follows the active local Git worktree even when the
+board is pinned to another project. It checks the primary task on startup
+without loading the board. In `APP-7 +2`, the number counts additional
+saved links. Each task is checked again when opened.
+
+- **Открыть основную задачу** opens the primary card.
+- **Связанные задачи** or a click on the status item opens the list. Use
+  the star to change the primary. With one link, both commands open the card.
+- A plus means the worktree has no confirmed links. Search the full project
+  by key or title. A matching branch key comes first, followed by recent
+  tasks and favorites. Choose a task and click **Подтвердить привязку**.
+  Escape cancels the choice. If prompted, [link the project](#link-projects)
+  first.
+- A warning means the plugin cannot verify the links or needs a primary.
+  Check access and refresh the source board to import older links.
+
+Use **Вернуться к доске** to return to the same selection, filters and open
+form. Navigation alone never sends a message or creates a worktree.
+Commands use the local plugin key `local.kaneo`. If no panel confirms the
+request, open Kaneo manually and check the active worktree. The plugin
+does not replay the request. Neither command sets a default shortcut.
+
 ## Recover an unconfirmed action
 
 For a chat or a worktree without an agent, the plugin can look up the
@@ -363,6 +387,8 @@ expire after 60 seconds. The panel reports an error if a limit is exceeded.
 
 [CI](.github/workflows/check.yml) runs portable Node.js tests on macOS and
 Linux. Linux also covers the build, licenses, browser scenarios and packaging.
+Worker-initiated panel opening is simulated. Desktop checks for this flow
+are pending for both development and installed plugins.
 The 0.3.0 desktop checks ran on macOS with Orca 1.4.323. The Linux
 container checks cover the build and tests. Desktop installation, chat
 delivery and worktree creation on Linux still need verification.
