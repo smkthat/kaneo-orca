@@ -94,10 +94,34 @@ export async function sendChat(id: string, message: string) {
 
 type Choice = { id: string; label: string }
 
+/** Reject omitted hosts and malformed or duplicated rows before suggesting any names. */
+export function completeProjectCatalog(response: CliResponse) {
+  const result = response.result
+  const projects = rows(response, 'projects')
+  const scope = result?.hostScope as { omittedHostIds?: unknown[] } | undefined
+  return response.ok && Array.isArray(result?.projects) && result.projects.length === projects.length &&
+    result.truncated !== true && !scope?.omittedHostIds?.length &&
+    (typeof result.totalCount !== 'number' || result.totalCount === projects.length) &&
+    new Set(projects.map(row => row.id)).size === projects.length &&
+    projects.every(p => str(p.id) && str(p.displayName) && Array.isArray(p.sourceRepoIds))
+}
+
+/** Project IDs exposed to the plugin host are repo IDs. CLI groups own the link IDs. */
+export async function localInventory() {
+  const [worktrees, catalog] = await Promise.all([
+    run(['worktree', 'list', '--limit', '1000'], 8 * 1024 * 1024, 10000, 'local'),
+    run(['project', 'list'], 1024 * 1024, 10000, 'local'),
+  ])
+  const trees = rows(worktrees, 'worktrees')
+  const projects = rows(catalog, 'projects')
+  const complete = completeProjectCatalog(catalog) && !knownWorktrees(worktrees).truncated
+  return { trees, projects, complete }
+}
+
 export async function listOrcaProjects(environment: string): Promise<Choice[]> {
   const response = await run(['project', 'list'], 1024 * 1024, 10000, environment)
-  if (!response.ok || !Array.isArray(response.result?.projects)) throw new Error('Не удалось получить проекты Orca.')
-  return rows(response, 'projects').flatMap(row => {
+  if (!completeProjectCatalog(response)) throw new Error('Не удалось получить полный список локальных проектов Orca.')
+  return rows(response, 'projects').filter(row => row.kind === 'git').flatMap(row => {
     const id = str(row.id)
     return id ? [{ id, label: str(row.displayName) || id }] : []
   })

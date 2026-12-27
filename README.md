@@ -2,9 +2,9 @@
 title: "Kaneo for Orca"
 description: "Install the panel, browse Kaneo tasks and send instructions to an Orca agent."
 status: draft
-version: "0.10.1"
-date: "2026-12-26"
-reason: "Explain project selection when a workspace is unavailable or a saved link changes."
+version: "0.11.0"
+date: "2026-12-27"
+reason: "Explain workspace consent, confirmed project links, switching rules and pinning."
 tags: [orca, kaneo, reference]
 ---
 
@@ -37,9 +37,9 @@ orca plugin inspect ./plugin --json
 ```
 
 The trusted worker runs commands as your OS user. It stores connection
-details and manual project links in `secrets:own`, and theme preferences
-and worktree links in `storage:own`. Verify the source of the build
-before approving installation.
+details and confirmed project links in `secrets:own`. It uses `storage:own`
+for the theme, worktree links, switching preferences, pinned project and
+hidden suggestions. Verify the source before approving installation.
 
 ```bash
 orca plugin install ./plugin --json
@@ -61,6 +61,11 @@ with the new version. Copy the update into Orca and check the installed version.
 orca plugin update local.kaneo --json
 orca plugin list --json
 ```
+
+The [unreleased update](CHANGELOG.md#unreleased) adds `workspace:read`
+and subscribes to `workspace.changed` so the panel can
+[follow the active worktree](#switch-projects-with-orca). When upgrading
+from 0.3.0, approve the new permissions. Kaneo access remains read-only.
 
 If `needsReconsent` is `true`, run `orca plugin enable local.kaneo --json`.
 Review the permissions and the new fingerprint before following Orca's
@@ -100,19 +105,76 @@ project-wide task relations, the list stays flat.
 
 ## Link projects
 
-Open **Настройки → Привязки проектов** to map a Kaneo project to one
-Orca project. The `auto` badge means the name is unique in both lists.
-If some Kaneo workspaces fail to load, only saved links apply. Select the
-project explicitly if the saved link is missing or unavailable.
+**Настройки → Привязки проектов** lists saved pairs only. To add one,
+select **Добавить привязку** (+), choose **Проект Kaneo** and **Проект Orca**
+and select **Сохранить**. To edit a pair, select **Изменить** and choose
+the Orca project again. To remove it, select **Удалить ручную привязку**.
+The Orca picker lists Git projects from the local Orca environment.
+The worker checks the project again before saving. For paired servers,
+choose the project in the action form instead.
+
+If another panel changes the list while you edit, review the refreshed
+list before saving again. Your edits stay in the form.
+
+When both project lists are complete, a unique exact name match can
+prompt you to link the projects. A name alone never selects a destination
+or replaces a saved ID. Choose one of the following actions in the panel.
+
+- **Связать** saves the two IDs and keeps the current switching policy.
+- **Не сейчас** hides this suggestion until Orca restarts.
+- **Больше не предлагать** hides this pair across restarts. To restore it,
+  select **Показать снова** under **Скрытые предложения привязки** in
+  **Настройки → Привязки проектов**.
+
+Chat and worktree forms can preselect a project only when a saved link
+identifies one available destination. Choose manually for remote worktrees,
+missing or stale links, or when several Kaneo projects share one Orca
+project. If your chosen destination disappears, select another one
+explicitly. A manual choice in a form leaves the saved pair intact.
+
 Saving or removing a link closes the open action form. Reopen it to check
 the new destination and branch. The panel retains the instruction and quote.
-In the link editor, the `id` button moves `{id}` to the end of the pattern.
+
+### Branch names
+
+Leave **Шаблон ветки** empty to use the Kaneo integration. **Связать**
+also leaves it empty. For a custom pattern, include exactly one `{id}`.
+The `id` button moves it to the end of the pattern.
 
 Copying a branch name and creating a worktree use the same order of precedence.
 
 1. The saved manual pattern, such as `feature/{id}`.
 2. The Kaneo integration pattern, if available and valid.
 3. The fallback `task/{id}`, which gives `task/app-1` for `APP-1`.
+
+## Switch projects with Orca
+
+When you switch to a local Git worktree, the panel verifies the worktree,
+repository and Orca project IDs before using a [saved link](#link-projects).
+For folders, remote worktrees or an unverified match, select the Kaneo
+project manually. Switching terminals in the same worktree has no effect.
+
+In **Настройки → Привязки проектов**, set **Общий режим** for this Kaneo
+server and account.
+
+- **Спрашивать** (default) offers **Переключиться** to open the linked
+  project or **Остаться** to keep the current one. The choice applies once.
+  With **Запомнить для этого проекта** checked, **Переключиться** enables
+  automatic switching and **Остаться** disables it without further prompts.
+  The choice applies only to the proposed Kaneo project.
+- **Переключать автоматически** opens the linked project without asking.
+- **Оставаться в текущем проекте** keeps the current board open.
+
+For an exception, choose **Проект для переключения** and set **Режим проекта**.
+Choose **Наследовать общий режим** to remove the override. Changes save
+immediately. A manual project selection lasts until the workspace changes.
+
+Use **Закрепить проект** to keep a board open across workspace changes
+and restarts. Select **Открепить проект** to resume the switching policy,
+including when the pinned project becomes unavailable. Unpin the board
+before following a task link to another project. Workspace changes
+leave open settings and action forms in place. Switching projects never
+sends a message, starts an agent or creates a worktree.
 
 ## Send instructions to a chat
 

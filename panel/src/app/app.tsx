@@ -7,7 +7,8 @@ import type {
   TaskRelation,
   TaskRow,
 } from "../../../plugin/src/protocol";
-import { clearTaskDrafts } from "../features/chat/task-drafts";
+import { useWorkspaceNavigation } from "../features/tasks/workspace-navigation";
+import { clearTaskDrafts, usePendingActions } from "../features/chat/task-drafts";
 import { readBoard, readRelations } from "../integration/orca/board";
 import { topLevelRows } from "../features/tasks/top-level-rows";
 import { Settings } from "../features/settings/settings";
@@ -112,6 +113,7 @@ export function App() {
             <div className={settings ? "hidden" : "flex min-h-0 flex-1"}>
               <TaskDesk
                 key={revision}
+                settingsOpen={settings}
                 initialProject={connection.projectId}
                 linkRevision={linkRevision}
                 draftScope={connection.themeScope || "default"}
@@ -134,6 +136,7 @@ const backlog: TaskColumn[] = [
 ];
 
 function TaskDesk({
+  settingsOpen,
   initialProject,
   linkRevision,
   draftScope,
@@ -141,6 +144,7 @@ function TaskDesk({
   account,
   onSettings,
 }: {
+  settingsOpen: boolean;
   initialProject: string;
   linkRevision: number;
   draftScope: string;
@@ -166,14 +170,14 @@ function TaskDesk({
   const rowTrigger = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(true);
   const [notice, setNotice] = useState("Загрузка проектов…");
-  const [failed, setFailed] = useState<"projects" | { projectId: string; taskId?: string }>();
+  const [failed, setFailed] = useState<"projects" | { projectId: string; taskId?: string; manual: boolean }>();
   const [relationWarning, setRelationWarning] = useState("");
   const pending = useRef<AbortController | null>(null);
   const version = useRef(0);
   const desk = useRef<HTMLDivElement>(null);
   const mobile = useSyncExternalStore(subscribeWidth, () => narrow.matches);
 
-  function start(message: string) {
+  const start = useCallback((message: string) => {
     pending.current?.abort();
     pending.current = new AbortController();
     setBusy(true);
@@ -190,9 +194,34 @@ function TaskDesk({
     openingLink.current = "";
     setOpeningLinkedTask(false);
     return ++version.current;
-  }
+  }, []);
 
-  async function loadTasks(id: string, linkedTaskId?: string) {
+  const follow = useCallback(async (id: string, signal: AbortSignal) => {
+    const [board, related] = await Promise.all([
+      readBoard(id, signal),
+      readRelations(id, signal).catch(() => null),
+    ]);
+    signal.throwIfAborted();
+    start("");
+    setProjectId(id);
+    setQuery("");
+    setMine(false);
+    setIncludeSubtasks(board.includeSubtasks !== false);
+    setRows(board.tasks);
+    setColumns(board.columns);
+    if (related) setRelations(related.relations);
+    else setRelationWarning("Не удалось загрузить связи. Задачи показаны плоским списком.");
+    setBusy(false);
+  }, [start]);
+
+  const [editing, setEditing] = useState(false);
+  const pendingAction = usePendingActions();
+  const navigation = useWorkspaceNavigation(
+    catalog.projects, projectId, busy || editing || settingsOpen || pendingAction, follow,
+  );
+
+  async function loadTasks(id: string, manual: boolean, linkedTaskId?: string) {
+    if (manual) navigation.manual();
     const current = start("Загрузка задач…");
     const signal = pending.current!.signal;
     if (linkedTaskId) {
@@ -200,11 +229,11 @@ function TaskDesk({
       setOpeningLinkedTask(true);
     }
     try {
-      if (id !== projectId) {
+      if (manual && id !== projectId) {
         const saved = await request("selectProject", { projectId: id });
         if (current !== version.current) return;
         setProjectId(saved.projectId);
-      }
+      } else setProjectId(id);
       void readRelations(id, signal)
         .then(({ relations }) => {
           if (current === version.current) setRelations(relations);
@@ -225,7 +254,7 @@ function TaskDesk({
       }
     } catch (error) {
       if (current !== version.current) return;
-      setFailed({ projectId: id, taskId: linkedTaskId });
+      setFailed({ projectId: id, taskId: linkedTaskId, manual });
       setNotice(describeError(error, "Не удалось загрузить задачи."));
     } finally {
       if (current === version.current) {
@@ -239,21 +268,23 @@ function TaskDesk({
   async function refresh() {
     const current = start("Загрузка проектов…");
     try {
-      const result = await request("projects", undefined, {
-        signal: pending.current!.signal,
-        timeoutMs: 110000,
-      });
+      const signal = pending.current!.signal;
+      const [result, prefs] = await Promise.all([
+        request("projects", undefined, { signal, timeoutMs: 110000 }),
+        request("workflowPreferences", undefined, { signal }).catch(() => null),
+      ]);
       if (current !== version.current) return;
       setCatalog(result);
-      const project = projectId
+      const pin = result.projects.find((entry) => entry.id === prefs?.pin);
+      const project = pin ?? (projectId
         ? result.projects.find((entry) => entry.id === projectId)
-        : result.projects[0];
+        : result.projects[0]);
       if (projectId && !project) {
         setNotice("Выбранный проект недоступен. Обновите список или выберите другой проект.");
         setFailed("projects");
         return;
       }
-      if (project) await loadTasks(project.id);
+      if (project) await loadTasks(project.id, false);
       else {
         setProjectId("");
         setNotice("Нет доступных проектов.");
@@ -333,13 +364,15 @@ function TaskDesk({
   }
 
   function openLinkedTask(nextProject: string, id: string) {
+    if (navigation.pinned && nextProject !== projectId) return false;
     setQuery("");
     setMine(false);
-    if (nextProject !== projectId) void loadTasks(nextProject, id);
+    if (nextProject !== projectId) void loadTasks(nextProject, true, id);
     else {
       setHeadingFocusId(id);
       showTask(id, rows);
     }
+    return true;
   }
 
   const search = query.trim().toLocaleLowerCase();
@@ -371,7 +404,7 @@ function TaskDesk({
     failed === "projects"
       ? refresh
       : failed
-        ? () => loadTasks(failed.projectId, failed.taskId)
+        ? () => loadTasks(failed.projectId, failed.manual, failed.taskId)
         : undefined;
   const groups = scope === "backlog" ? (busy || failed ? [] : backlog) : columns;
 
@@ -397,8 +430,11 @@ function TaskDesk({
           onProject={(id) => {
             setQuery("");
             setMine(false);
-            void loadTasks(id);
+            void loadTasks(id, true);
           }}
+          pinned={navigation.pinned}
+          canPin={navigation.canPin}
+          onPin={navigation.togglePin}
           onRefresh={refresh}
           onSettings={onSettings}
           onScope={(next) => {
@@ -408,6 +444,7 @@ function TaskDesk({
             setDetailDismissed(false);
           }}
         />
+        {navigation.banner}
         <TaskList
           key={projectId}
           groups={groups}
@@ -434,6 +471,7 @@ function TaskDesk({
         catalog={catalog}
         rows={rows}
         columns={[...columns, ...backlog]}
+        onEditing={setEditing}
         onOpenTask={openLinkedTask}
         onLoaded={refreshRow}
         focusHeading={Boolean(taskId && headingFocusId === taskId)}

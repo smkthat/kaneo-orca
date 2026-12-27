@@ -86,6 +86,18 @@ async function checkChat(page) {
   for (let i = 0; i < excerpt.length; i++) await source.press("Shift+ArrowRight");
   await button(page, "Добавить выделенное").click();
   assert.equal(await preview.textContent(), expectedMessage);
+  if (page.viewportSize().width === 1180) {
+    await button(page, "Настройки").click();
+    await page.getByRole("tab", { name: "Привязки проектов" }).click();
+    await button(page, "Изменить привязку Сервис").click();
+    await page.getByRole("combobox", { name: "Проект Orca" }).click();
+    await page.getByRole("option", { name: "Сервис" }).click();
+    await button(page, "Сохранить").click();
+    await button(page, "Сохранить").waitFor({ state: "hidden" });
+    await button(page, "К задачам").click();
+    await start.click();
+    assert.equal(await preview.textContent(), expectedMessage);
+  }
   await button(page, "К списку задач").click();
 
   await openTask(page, "Разобрать отзывы");
@@ -265,6 +277,10 @@ async function checkProjectSelection(page, partial) {
   await page.getByRole("combobox", { name: "Проект Orca" }).click();
   await page.getByRole("option", { name: "Чужой проект" }).click();
   await page.getByLabel("Шаблон ветки").fill("fix/{id}");
+  await page.evaluate(() => window.fixture.conflict());
+  await button(page, "Сохранить").click();
+  await page.getByText(/^Привязки изменились\./).waitFor();
+  assert.equal(await page.getByLabel("Шаблон ветки").inputValue(), "fix/{id}");
   await button(page, "Сохранить").click();
   await button(page, "Сохранить").waitFor({ state: "hidden" });
   await button(page, "К задачам").click();
@@ -344,10 +360,216 @@ async function checkLabelLayout(browser) {
   await page.close();
 }
 
+/** Exercise the prompts with a synthetic worker, including a protected form. */
+async function checkWorkspace(browser, width) {
+  const page = await browser.newPage({ viewport: { width, height: 900 }, reducedMotion: "reduce" });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.route("**/*", servePanel);
+  await page.addInitScript(installOrca, { workspace: true, theme: width === 320 ? "light" : "dark" });
+  await page.goto(origin);
+  const project = page.locator(".task-pane").getByRole("combobox", { name: "Проект", exact: true });
+  const focus = (kind) => page.evaluate((kind) => window.fixture.focus(kind), kind);
+  await button(page, "Закрепить проект").waitFor();
+  await focus("proposal");
+  await button(page, "Связать").click();
+  await button(page, "Переключиться").waitFor();
+  await capture(page, "workspace_prompt");
+  const pane = page.locator(".task-pane");
+  assert.ok(await pane.evaluate(node => node.scrollWidth <= node.clientWidth));
+  assert.equal(await page.locator("html").getAttribute("data-kaneo-theme"), width === 320 ? "light" : "dark");
+  await page.getByText("Запомнить для этого проекта").click();
+  await button(page, "Переключиться").click();
+  await project.getByText("Планирование").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.fixture.preferences.overrides), { q: "follow" });
+  assert.deepEqual(await page.evaluate(() => window.fixture.manual), []);
+  await project.click();
+  await page.getByRole("option", { name: "Сервис" }).click();
+  await project.getByText("Сервис").waitFor();
+  await button(page, "Закрепить проект").click();
+  await button(page, "Открепить проект").waitFor();
+  if (width > 740) {
+    await page.getByText("Задача другого проекта").click();
+    await page.getByText(/Сначала открепите проект/).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.fixture.manual), ["p"]);
+  }
+  await focus("none");
+  await focus("confirmed");
+  await openTask(page, "Проверить сборку");
+  await button(page, "Отправить в чат").click();
+  const field = page.getByRole("textbox", { name: "Что сделать по задаче?" });
+  await field.fill(instruction);
+  if (width > 740) {
+    await button(page, "Открепить проект").click();
+    await focus("confirmed");
+    await button(page, "Закрепить проект").waitFor();
+    assert.equal(await field.inputValue(), instruction);
+    await project.getByText("Сервис").waitFor();
+  }
+  await button(page, "Отмена").click();
+  if (width <= 740) {
+    await button(page, "К списку задач").click();
+    await button(page, "Открепить проект").click();
+  }
+  await project.getByText("Планирование").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.fixture.manual), ["p"]);
+  assert.deepEqual(await page.evaluate(() => [window.fixture.trees, window.fixture.sent, window.fixture.unexpected]), [[], [], []]);
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
+/** Reject stale replies while preserving manual decisions, pins and the settings editor. */
+async function checkWorkflowSettings(browser, pin) {
+  const page = await browser.newPage({ viewport: { width: 1180, height: 900 } });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.route("**/*", servePanel);
+  await page.addInitScript(installOrca, { workspace: true, pin, theme: "light" });
+  await page.goto(origin);
+  const project = page.locator(".task-pane").getByRole("combobox", { name: "Проект", exact: true });
+  const pick = async (name, value) => {
+    await page.getByRole("combobox", { name, exact: true }).click();
+    await page.getByRole("option", { name: value, exact: true }).click();
+    await page.getByRole("listbox").waitFor({ state: "hidden" });
+  };
+  const focus = (kind) => page.evaluate((kind) => window.fixture.focus(kind), kind);
+  await button(page, "Открепить проект").waitFor();
+  if (pin === "q") {
+    await project.getByText("Планирование").waitFor();
+    assert.deepEqual(await page.evaluate(() => window.fixture.loaded), ["q"]);
+    assert.deepEqual(await page.evaluate(() => window.fixture.manual), []);
+    await page.close();
+    return;
+  }
+  await page.getByText(/^Закреплённый проект недоступен/).waitFor();
+  await button(page, "Открепить проект").click();
+  await button(page, "Закрепить проект").waitFor();
+  await focus("confirmed");
+  await button(page, "Остаться").click();
+  await button(page, "Остаться").waitFor({ state: "hidden" });
+  assert.deepEqual(await page.evaluate(() => window.fixture.preferences.overrides), {});
+  const count = await page.evaluate(() => window.fixture.snapshots);
+  await page.evaluate(() => window.fixture.lateEvent());
+  await page.waitForFunction(count => window.fixture.snapshots > count, count);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await button(page, "Остаться").count(), 0);
+  await focus("proposal");
+  await page.getByText("Больше не предлагать").click();
+  await button(page, "Не сейчас").click();
+  await button(page, "Настройки").click();
+  await page.getByRole("tab", { name: "Привязки проектов" }).click();
+  await button(page, "Показать снова").click();
+  await button(page, "Показать снова").waitFor({ state: "hidden" });
+  await page.evaluate(() => { window.fixture.preferences.revision = "8"; });
+  await pick("Общий режим", "Оставаться в текущем проекте");
+  await page.getByText(/^Настройки изменились\./).waitFor();
+  await pick("Общий режим", "Переключать автоматически");
+  await pick("Проект для переключения", "Планирование");
+  await capture(page, "workspace_settings");
+  await pick("Режим проекта", "Оставаться в текущем проекте");
+  await page.waitForFunction(() => window.fixture.preferences.overrides.q === "stay");
+  await focus("confirmed");
+  await pick("Режим проекта", "Наследовать общий режим");
+  await page.waitForFunction(() => !window.fixture.preferences.overrides.q);
+  assert.deepEqual(await page.evaluate(() => window.fixture.loaded), ["p"]);
+  await page.evaluate(() => { window.fixture.pause = true; });
+  await button(page, "К задачам").click();
+  await page.waitForFunction(() => !!window.fixture.resume);
+  await focus("none");
+  await page.waitForFunction(() => window.fixture.aborted);
+  await page.evaluate(() => {
+    window.fixture.resume();
+    window.fixture.pause = false;
+  });
+  await project.getByText("Сервис").waitFor();
+  await focus("ambiguous");
+  await page.getByText(/^Подходят несколько проектов/).waitFor();
+  await focus("confirmed");
+  await project.getByText("Планирование").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.fixture.manual), []);
+  assert.deepEqual(await page.evaluate(() => window.fixture.unexpected), []);
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
+/** A hidden draft with an unknown receipt still owns the board until the user checks it. */
+async function checkUnconfirmedNavigation(browser) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 860 } });
+  page.setDefaultTimeout(5000);
+  await page.route("**/*", servePanel);
+  await page.addInitScript(installOrca, { workspace: true });
+  await page.goto(origin);
+  const start = button(page, "Отправить в чат");
+  await openTask(page, "Проверить сборку");
+  await start.click();
+  await page.getByRole("combobox", { name: "Чат Orca" }).click();
+  await page.getByRole("option", { name: "Ведение проекта" }).click();
+  await page.getByRole("textbox", { name: "Что сделать по задаче?" }).fill(instruction);
+  await page.evaluate(() => {
+    window.fixture.unknown = true;
+    window.fixture.preferences.mode = "follow";
+  });
+  await button(page, "Отправить").click();
+  await button(page, "Я проверил чат").waitFor();
+  await button(page, "К списку задач").click();
+  await page.evaluate(() => window.fixture.focus("confirmed"));
+  await openTask(page, "Проверить сборку");
+  await start.click();
+  await button(page, "Я проверил чат").click();
+  assert.deepEqual(await page.evaluate(() => window.fixture.loaded), ["p"]);
+  await button(page, "Отмена").click();
+  await page.locator(".task-pane").getByRole("combobox", { name: "Проект", exact: true })
+    .getByText("Планирование").waitFor();
+  assert.equal(await page.evaluate(() => window.fixture.sent.length), 1);
+  assert.deepEqual(await page.evaluate(() => window.fixture.unexpected), []);
+  await page.close();
+}
+
+/** Clipboard and simulated creation must agree before and after reopening the panel. */
+async function checkBranchTemplates(browser) {
+  for (const [manual, pattern, expected] of [
+    [null, "kaneo/{number}", "kaneo/1"],
+    ["", "kaneo/{number}", "kaneo/1"],
+    ["", "", "task/app-1"],
+    ["custom/{id}", "kaneo/{number}", "custom/app-1"],
+  ]) {
+    const page = await browser.newPage({ viewport: { width: 1100, height: 900 }, reducedMotion: "reduce" });
+    page.setDefaultTimeout(5000);
+    await page.route("**/*", servePanel);
+    await page.addInitScript(installOrca, { manual, pattern });
+    await page.goto(origin);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt) await page.reload();
+      await openTask(page, "Проверить сборку");
+      await page.evaluate(() => { window.fixture.repoAvailable = true; });
+      await button(page, "Скопировать имя ветки").click();
+      await page.waitForFunction(() => window.fixture.copied);
+      assert.equal(await page.evaluate(() => window.fixture.copied), expected);
+      await button(page, "Создать рабочее дерево").click();
+      if (manual === null) {
+        const card = page.getByRole("region", { name: "Карточка задачи" });
+        await card.getByRole("combobox", { name: "Проект", exact: true }).click();
+        await page.getByRole("option", { name: "Сервис" }).click();
+      }
+      await button(page, "Создать").click();
+      await page.waitForFunction(() => window.fixture.trees.length);
+      assert.deepEqual(await page.evaluate(() => window.fixture.trees.map(row => row.branch)), [expected]);
+      assert.deepEqual(await page.evaluate(() => window.fixture.unexpected), []);
+    }
+    await page.close();
+  }
+}
+
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
+  await checkUnconfirmedNavigation(browser);
+  await checkBranchTemplates(browser);
+  for (const pin of ["q", "unavailable"]) await checkWorkflowSettings(browser, pin);
+  for (const width of [320, 1180]) await checkWorkspace(browser, width);
   await checkLabelLayout(browser);
-  for (const width of [320, 390, 1100]) {
+  for (const width of [320, 390, 1100, 1180]) {
     const page = await browser.newPage({ viewport: { width, height: 860 } });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));

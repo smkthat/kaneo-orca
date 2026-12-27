@@ -11,7 +11,7 @@ import type { ProjectLink } from "../../../../plugin/src/protocol";
 import { Field, Picker, Status, type Choice } from "../../app/controls";
 import { describeError, request } from "../../integration/orca/bridge";
 import type { TaskActionProps } from "../chat/chat-form";
-import { resolveLink, taskBranch } from "../settings/project-links";
+import { projectChoices, resolveTarget, taskBranch } from "../settings/project-links";
 import { taskMessage } from "../../../../plugin/src/task-message";
 import { useTaskDraft } from "../chat/task-drafts";
 import { TaskExcerpt, TaskMessagePreview } from "../chat/task-excerpt";
@@ -31,11 +31,11 @@ export function WorktreeForm({ draftScope, projectId, catalog, task, onClose }: 
   const [context, setContext] = useState<{
     environments: Choice[];
     links: ProjectLink[];
-    branch: string;
+    templates: PluginRequestOutput<"branchPattern">;
   }>();
   const [environment, setEnvironment] = useState("");
   const [options, setOptions] = useState<PluginRequestOutput<"worktreeOptions">>();
-  const [repo, setRepo] = useState("");
+  const [repo, setRepo] = useState<string>();
   const [host, setHost] = useState("");
   const [parent, setParent] = useState("");
   const [name, setName] = useState((task.key + " " + task.title).slice(0, 160));
@@ -66,6 +66,7 @@ export function WorktreeForm({ draftScope, projectId, catalog, task, onClose }: 
   const [optionsAttempt, setOptionsAttempt] = useState(0);
   const agentChoices = useId();
   const includeTaskId = useId();
+  const slug = catalog.projects.find((project) => project.id === projectId)?.slug ?? "";
 
   useEffect(() => {
     let active = true;
@@ -76,8 +77,7 @@ export function WorktreeForm({ draftScope, projectId, catalog, task, onClose }: 
     ])
       .then(([{ environments }, { links }, templates]) => {
         if (!active) return;
-        const slug = catalog.projects.find((project) => project.id === projectId)?.slug ?? "";
-        setContext({ environments, links, branch: taskBranch(task, slug, templates) });
+        setContext({ environments, links, templates });
         setEnvironment(environments[0]?.id ?? "");
         setFeedback(
           environments.length ? "Загружаем проекты Orca…" : "Нет доступных окружений Orca.",
@@ -91,7 +91,7 @@ export function WorktreeForm({ draftScope, projectId, catalog, task, onClose }: 
     return () => {
       active = false;
     };
-  }, [environmentAttempt, projectId, catalog, task]);
+  }, [environmentAttempt, projectId]);
 
   useEffect(() => {
     if (!environment) return;
@@ -123,22 +123,24 @@ export function WorktreeForm({ draftScope, projectId, catalog, task, onClose }: 
     }
   }
 
-  const repoChoices = [
+  const repoChoices = projectChoices([
     ...new Map(
       options?.targets.map((target) => [
         target.projectId,
         { id: target.projectId, label: target.label },
       ]),
     ).values(),
-  ];
-  const linked = context && resolveLink(projectId, catalog, repoChoices, context.links);
-  const selectedRepo =
-    [repo, linked?.orcaId].find((id) => repoChoices.some((row) => row.id === id)) ?? "";
+  ]);
+  const links = environment === "local" ? context?.links ?? [] : [];
+  const selectedRepo = resolveTarget(projectId, links, repoChoices, repo);
+  const linked = links.find((link) => link.kaneoId === projectId);
   const missingLink = options && linked && !repoChoices.some((row) => row.id === linked.orcaId);
   const hosts = options?.targets.filter((target) => target.projectId === selectedRepo) ?? [];
-  const selectedHost =
-    hosts.find((row) => row.id === host) ??
-    (hosts.length === 1 ? hosts[0] : hosts.find((row) => row.hostId === "local"));
+  const selectedHost = host
+    ? hosts.find((row) => row.id === host)
+    : hosts.length === 1 && repo
+      ? hosts[0]
+      : hosts.find((row) => row.hostId === "local");
   const parents = selectedHost
     ? (options?.parents.filter(
         (row) =>
@@ -148,7 +150,8 @@ export function WorktreeForm({ draftScope, projectId, catalog, task, onClose }: 
       ) ?? [])
     : [];
   const selectedParent = parents.some((row) => row.id === parent) ? parent : "";
-  const branch = editedBranch ?? context?.branch ?? "";
+  const missingParent = !!parent && !selectedParent;
+  const branch = editedBranch ?? (context ? taskBranch(task, slug, context.templates) : "");
   const startsAgent = Boolean(agent.trim());
   const withTask = startsAgent && includeTask;
   const staleExcerpt = Boolean(
@@ -158,7 +161,7 @@ export function WorktreeForm({ draftScope, projectId, catalog, task, onClose }: 
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedHost || !name.trim() || busy || unconfirmed || staleExcerpt) return;
+    if (!selectedHost || missingParent || !name.trim() || busy || unconfirmed || staleExcerpt) return;
     const finish = beginSubmit();
     if (!finish) return;
     setFeedback("Orca создаёт рабочее дерево…");
@@ -228,7 +231,6 @@ export function WorktreeForm({ draftScope, projectId, catalog, task, onClose }: 
           disabled={busy}
           onChange={(next) => {
             setRepo("");
-            setEditedBranch(undefined);
             setHost("");
             setParent("");
             setOptions(undefined);
@@ -263,7 +265,16 @@ export function WorktreeForm({ draftScope, projectId, catalog, task, onClose }: 
           }}
         />
       </div>
-      {missingLink && !selectedRepo && (
+      {repo && !selectedRepo && options && (
+        <Status>Выбранный проект недоступен. Выберите проект заново.</Status>
+      )}
+      {host && !selectedHost && selectedRepo && (
+        <Status>Выбранный хост недоступен. Выберите хост заново.</Status>
+      )}
+      {missingParent && (
+        <Status>Выберите родительское дерево заново или укажите «Нет» в разделе «Дополнительно».</Status>
+      )}
+      {missingLink && repo === undefined && (
         <Status>
           <span>
             Привязанный проект <code className="break-all">{linked.orcaId}</code> недоступен.
@@ -411,8 +422,8 @@ export function WorktreeForm({ draftScope, projectId, catalog, task, onClose }: 
             <Picker
               label="Вложить в рабочее дерево"
               options={[{ id: "none", label: "Нет" }, ...parents]}
-              value={selectedParent || "none"}
-              disabled={busy || !parents.length}
+              value={missingParent ? "" : selectedParent || "none"}
+              disabled={busy || (!parents.length && !missingParent)}
               onChange={(next) => setParent(next === "none" ? "" : next)}
             />
             <Field label="Заметка">
@@ -452,7 +463,9 @@ export function WorktreeForm({ draftScope, projectId, catalog, task, onClose }: 
         <Button
           type="submit"
           loading={busy}
-          disabled={busy || !!unconfirmed || !selectedHost || !name.trim() || staleExcerpt}
+          disabled={
+            busy || !!unconfirmed || !selectedHost || missingParent || !name.trim() || staleExcerpt
+          }
         >
           {startsAgent ? "Создать и запустить" : "Создать"}
         </Button>

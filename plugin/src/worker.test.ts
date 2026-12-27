@@ -1,4 +1,5 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import * as hostCli from './chat.ts'
 import * as main from './worker.ts'
 
 test('disconnect cancels a pending project lookup before the board request', async () => {
@@ -68,9 +69,11 @@ test('сохраняет ключ только в Secrets, не раскрыва
 })
 
 
-test('хранит привязку для аккаунта Kaneo, валидирует шаблон и даёт удалить его', async () => {
+test('scopes project links to an account, validates patterns and allows removal', async () => {
   const host = mockHost()
-  const worker = await mountWorker(main, {host})
+  const worker = await mountWorker({ default: orca => main.registerHandlers(orca, {
+    ...hostCli, listOrcaProjects: async () => [{ id: 'repo:project', label: 'Project' }],
+  }) }, { host })
   const originalFetch = globalThis.fetch
   let userId = 'demo'
   const config = { apiUrl: 'https://demo.invalid', webUrl: 'https://demo.invalid', apiKey: 'fixture-token' }
@@ -84,9 +87,10 @@ test('хранит привязку для аккаунта Kaneo, валиди�
       throw new Error('Unexpected request: ' + path)
     }
     await worker.request('connect', config)
-    await assert.rejects(worker.request('saveProjectLink', { ...link, pattern: '../{id}' }))
-    await assert.rejects(worker.request('saveProjectLink', { ...link, pattern: 'task/static' }))
-    assert.deepEqual(await worker.request('saveProjectLink', link), { links: [link] })
+    const { revision } = await worker.request('projectLinks')
+    await assert.rejects(worker.request('saveProjectLink', { ...link, revision, pattern: '../{id}' }))
+    await assert.rejects(worker.request('saveProjectLink', { ...link, revision, pattern: 'task/static' }))
+    assert.deepEqual((await worker.request('saveProjectLink', { ...link, revision })).links, [link])
     const previousSecrets = host.data().secrets as Record<string, string>
     const linksKey = Object.keys(previousSecrets).find(key => key.startsWith('project-links-'))!
     const oldHost = mockHost({ secrets: {
@@ -95,18 +99,18 @@ test('хранит привязку для аккаунта Kaneo, валиди�
     } })
     const upgraded = await mountWorker(main, { host: oldHost })
     try {
-      assert.deepEqual(await upgraded.request('projectLinks'), { links: [link] })
+      assert.deepEqual((await upgraded.request('projectLinks')).links, [link])
     } finally {
       await upgraded.deactivate()
     }
     userId = 'other'
     await worker.request('connect', config)
-    assert.deepEqual(await worker.request('projectLinks'), { links: [] })
+    assert.deepEqual((await worker.request('projectLinks')).links, [])
     userId = 'demo'
     await worker.request('connect', config)
-    assert.deepEqual(await worker.request('projectLinks'), { links: [link] })
-    await worker.request('removeProjectLink', { kaneoId: 'p' })
-    assert.deepEqual(await worker.request('projectLinks'), { links: [] })
+    assert.deepEqual((await worker.request('projectLinks')).links, [link])
+    await worker.request('removeProjectLink', { kaneoId: 'p', revision: (await worker.request('projectLinks')).revision })
+    assert.deepEqual((await worker.request('projectLinks')).links, [])
   } finally {
     globalThis.fetch = originalFetch
     await worker.deactivate()

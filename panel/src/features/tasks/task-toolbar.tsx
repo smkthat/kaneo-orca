@@ -1,5 +1,5 @@
 import { Select as SelectPrimitive } from "@base-ui/react/select";
-import { ChevronsUpDown, RefreshCw, Search, Settings2, UserRound, X } from "lucide-react";
+import { ChevronsUpDown, Pin, PinOff, RefreshCw, Search, Settings2, UserRound, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -37,6 +37,9 @@ export function TaskToolbar({
   projectId,
   onProject,
   onRefresh,
+  pinned,
+  canPin,
+  onPin,
   busy,
   scope,
   onScope,
@@ -50,6 +53,9 @@ export function TaskToolbar({
   projects: ProjectRef[];
   projectId: string;
   onProject: (id: string) => void;
+  pinned: boolean;
+  canPin: boolean;
+  onPin: () => void;
   onRefresh: () => void;
   busy: boolean;
   scope: TaskScope;
@@ -79,7 +85,7 @@ export function TaskToolbar({
         <Select
           items={projects.map((entry) => ({ value: entry.id, label: entry.name }))}
           value={project?.id ?? null}
-          disabled={busy || projects.length === 0}
+          disabled={busy || pinned || projects.length === 0}
           onValueChange={(id) => {
             if (id && id !== projectId) onProject(id);
           }}
@@ -116,8 +122,17 @@ export function TaskToolbar({
           </SelectPopup>
         </Select>
         <IconButton
+          label={pinned ? "Открепить проект" : "Закрепить проект"}
+          className={cn("ml-auto size-7", pinned && "bg-accent text-foreground")}
+          aria-pressed={pinned}
+          disabled={busy || !canPin}
+          onClick={onPin}
+        >
+          {pinned ? <PinOff aria-hidden="true" className="size-4" /> : <Pin aria-hidden="true" className="size-4" />}
+        </IconButton>
+        <IconButton
           label="Обновить список"
-          className="ml-auto size-7"
+          className="size-7"
           disabled={busy}
           onClick={onRefresh}
         >
