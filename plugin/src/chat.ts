@@ -31,7 +31,11 @@ export async function listChats(): Promise<ChatTarget[]> {
   return chats
 }
 
+/** Only local chats are listed. Ambiguous owners must remain unassigned regardless of CLI row order. */
 export function groupChats(chats: ChatTarget[], worktrees: Record<string, unknown>[], projects: Record<string, unknown>[]): ChatGroup[] {
+  function record(map: Map<string, string>, id: string, owner: string) {
+    if (id) map.set(id, map.has(id) && map.get(id) !== owner ? '' : owner)
+  }
   const projectNames = new Map<string, string>()
   const projectByRepo = new Map<string, string>()
   for (const project of projects) {
@@ -39,17 +43,19 @@ export function groupChats(chats: ChatTarget[], worktrees: Record<string, unknow
     if (!id) continue
     projectNames.set(id, str(project.displayName) || id)
     for (const repoId of Array.isArray(project.sourceRepoIds) ? project.sourceRepoIds : []) {
-      if (typeof repoId === 'string') projectByRepo.set(repoId, id)
+      if (typeof repoId === 'string') record(projectByRepo, repoId, id)
     }
   }
-  const projectsByWorktree = new Map(worktrees.map(tree => [
-    str(tree.id), str(tree.projectId) || projectByRepo.get(str(tree.repoId)) || ''
-  ]))
+  const projectsByWorktree = new Map<string, string>()
+  for (const tree of worktrees) {
+    if (tree.hostId != null && tree.hostId !== 'local') continue
+    record(projectsByWorktree, str(tree.id), str(tree.projectId) || projectByRepo.get(str(tree.repoId)) || '')
+  }
   const groups = new Map<string, ChatGroup>()
   // Первый чат каждой группы задаёт её позицию среди проектов.
   for (const chat of [...chats].sort((a, b) => b.updatedAt - a.updatedAt || a.label.localeCompare(b.label))) {
     const repoId = chat.worktreeId.split('::', 1)[0]
-    const projectId = projectsByWorktree.get(chat.worktreeId) || projectByRepo.get(repoId) || ''
+    const projectId = projectsByWorktree.get(chat.worktreeId) ?? projectByRepo.get(repoId) ?? ''
     const project = projectNames.get(projectId)
     const key = project ? projectId : 'workspace:unassigned'
     let group = groups.get(key)
@@ -94,10 +100,34 @@ export async function sendChat(id: string, message: string) {
 
 type Choice = { id: string; label: string }
 
+/** Reject omitted hosts and malformed or duplicated rows before suggesting any names. */
+export function completeProjectCatalog(response: CliResponse) {
+  const result = response.result
+  const projects = rows(response, 'projects')
+  const scope = result?.hostScope as { omittedHostIds?: unknown[] } | undefined
+  return response.ok && Array.isArray(result?.projects) && result.projects.length === projects.length &&
+    result.truncated !== true && !scope?.omittedHostIds?.length &&
+    (typeof result.totalCount !== 'number' || result.totalCount === projects.length) &&
+    new Set(projects.map(row => row.id)).size === projects.length &&
+    projects.every(p => str(p.id) && str(p.displayName) && Array.isArray(p.sourceRepoIds))
+}
+
+/** Project IDs exposed to the plugin host are repo IDs. CLI groups own the link IDs. */
+export async function localInventory() {
+  const [worktrees, catalog] = await Promise.all([
+    run(['worktree', 'list', '--limit', '1000'], 8 * 1024 * 1024, 10000, 'local'),
+    run(['project', 'list'], 1024 * 1024, 10000, 'local'),
+  ])
+  const trees = rows(worktrees, 'worktrees')
+  const projects = rows(catalog, 'projects')
+  const complete = completeProjectCatalog(catalog) && !knownWorktrees(worktrees).truncated
+  return { trees, projects, complete }
+}
+
 export async function listOrcaProjects(environment: string): Promise<Choice[]> {
   const response = await run(['project', 'list'], 1024 * 1024, 10000, environment)
-  if (!response.ok || !Array.isArray(response.result?.projects)) throw new Error('Не удалось получить проекты Orca.')
-  return rows(response, 'projects').flatMap(row => {
+  if (!completeProjectCatalog(response)) throw new Error('Не удалось получить полный список локальных проектов Orca.')
+  return rows(response, 'projects').filter(row => row.kind === 'git').flatMap(row => {
     const id = str(row.id)
     return id ? [{ id, label: str(row.displayName) || id }] : []
   })
@@ -123,7 +153,11 @@ export function knownWorktrees(response: CliResponse) {
   const result = response.result
   if (!response.ok || !Array.isArray(result?.worktrees)) throw new Error('Не удалось получить рабочие деревья Orca.')
   const trees = rows(response, 'worktrees').filter(row => str(row.id))
-    .map(row => ({ id: str(row.id), branch: str(row.branch) }))
+    .map(row => ({
+      id: str(row.id), branch: str(row.branch),
+      ...(str(row.hostId) && { hostId: str(row.hostId) }),
+      ...(str(row.projectId) && { projectId: str(row.projectId) }),
+    }))
   const scope = result.hostScope as { omittedHostIds?: unknown[] } | undefined
   const truncated = result.truncated === true || (result.worktrees.length >= 1000 && result.truncated !== false) || result.worktrees.length > trees.length ||
     (typeof result.totalCount === 'number' && result.totalCount > trees.length) ||

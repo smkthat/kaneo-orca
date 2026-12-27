@@ -2,9 +2,9 @@
 title: "Kaneo for Orca changelog"
 description: "User-visible changes to the Kaneo plugin for Orca."
 status: active
-version: "1.3.3"
-date: "2026-12-26"
-reason: "Document the task toolbar button order and how labels use available row space."
+version: "1.12.0"
+date: "2026-12-27"
+reason: "Record automatic recovery of the tree filter after a temporary interruption."
 tags: [orca, kaneo, reference]
 ---
 
@@ -25,14 +25,39 @@ authors. Link the release heading to a tag comparison when tags exist.
 
 ## Unreleased
 
+The 0.4.0 candidate requires [renewed approval](README.md#upgrade-and-rollback)
+when upgrading from 0.3.0. Keep the previous folder for rollback.
+[Desktop acceptance](README.md#manual-acceptance) is pending for both
+the installed plugin and development mode.
+
 ### Features
 
+- **worktrees** — [Open linked tasks](README.md#open-tasks-from-a-worktree)
+  from the active tree, choose a primary task or confirm a new link.
+  [#7](https://github.com/smkthat/kaneo-orca/pull/7)
+- **panel** — [Save views](README.md#filters-and-saved-views) and filter tasks
+  by favorites, recent visits or the active worktree.
+  [#6](https://github.com/smkthat/kaneo-orca/pull/6)
+- **worktrees** — [Link tasks across projects](README.md#manage-worktree-links)
+  and import worktree links from 0.3.0 without the ten-tree limit.
+  [#5](https://github.com/smkthat/kaneo-orca/pull/5)
+- **panel** — [Follow a verified workspace](README.md#switch-projects-with-orca)
+  or pin the current project. Confirm suggested links before using them in
+  forms. Branch patterns are optional.
+  [#4](https://github.com/smkthat/kaneo-orca/pull/4)
 - Preview the task key, link, optional quote and instruction before sending.
   Drafts survive switching between task cards.
 - See worktrees created from a task and check whether they are still available.
 
 ### Bug Fixes
 
+- **plugin** — Reject stale previews and [check pending worktrees](README.md#create-a-worktree)
+  before retrying. Keep known links available during imports, refresh task
+  keys and retain accepted navigation and open link edits. Restore filters
+  after read failures without losing new input. Keep the active tree filter
+  on a verified board during incomplete imports elsewhere and restore it
+  after temporary interruptions.
+  [#9](https://github.com/smkthat/kaneo-orca/pull/9)
 - Place search to the left of the My Tasks filter in the task list toolbar.
 - Let task labels use available row space when the title is short or the
   task has no due date.

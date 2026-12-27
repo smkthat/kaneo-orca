@@ -1,5 +1,7 @@
+import { localDeadline } from "./task-filters";
 import { CalendarDays, GitBranch, MessageSquareShare, Tag } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
 import { propertyChipClass } from "@/components/custom-fields/property-chip-class";
 import { cn } from "@/lib/cn";
 import type { TaskCard, TaskColumn, TaskRow } from "../../../../plugin/src/protocol";
@@ -32,27 +34,39 @@ const dueDateFormatter = new Intl.DateTimeFormat("ru", {
 });
 
 export function TaskDetail({
+  connectionId,
   draftScope,
   taskId,
   projectId,
   catalog,
   columns,
   rows,
+  onEditing,
+  onReturnToEditor,
   onOpenTask,
+  favorite,
+  onFavorite,
   onLoaded,
+  onVisit,
   mobileOpen,
   focusHeading = false,
   openingLinkedTask = false,
   onBack,
 }: {
+  connectionId: string;
   draftScope: string;
   taskId: string;
   projectId: string;
   catalog: ProjectCatalog;
   columns: TaskColumn[];
   rows: TaskRow[];
-  onOpenTask: (projectId: string, taskId: string) => void;
+  onEditing: (active: boolean) => void;
+  onReturnToEditor?: () => void;
+  onOpenTask: (projectId: string, taskId: string) => boolean;
+  favorite: boolean;
+  onFavorite?: () => void;
   onLoaded: (task: TaskCard) => void;
+  onVisit?: () => void;
   mobileOpen: boolean;
   focusHeading?: boolean;
   openingLinkedTask?: boolean;
@@ -61,7 +75,12 @@ export function TaskDetail({
   const [task, setTask] = useState<TaskCard>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const [linkEditing, setLinkEditing] = useState(false);
   const [action, setAction] = useState<"chat" | "worktree">();
+  useLayoutEffect(() => {
+    onEditing(!!action || linkEditing);
+    return () => onEditing(false);
+  }, [action, linkEditing, onEditing]);
   const {
     pendingMessage,
     busy: creatingTree,
@@ -105,6 +124,11 @@ export function TaskDetail({
     };
   }, [taskId, projectId, attempt, onLoaded]);
 
+  // A row click can select the card already shown by the desktop preview.
+  useEffect(() => {
+    if (task && task.id === taskId && !openingLinkedTask) onVisit?.();
+  }, [task, taskId, openingLinkedTask, onVisit]);
+
   useEffect(() => {
     if (action) formArea.current?.focus();
   }, [action]);
@@ -140,7 +164,7 @@ export function TaskDetail({
     isFinal: false,
     position: 0,
   };
-  const dueDate = task?.dueDate ? new Date(task.dueDate) : null;
+  const dueDate = localDeadline(task?.dueDate);
   const labels =
     task?.labelDetails ?? task?.labels.map((name) => ({ id: name, name, color: "" })) ?? [];
   function close(message = "") {
@@ -153,6 +177,8 @@ export function TaskDetail({
   return (
     <section aria-label="Карточка задачи" className="task-detail panel-scroll min-w-0">
       <TaskHeader
+        favorite={favorite}
+        onFavorite={onFavorite}
         task={openingLinkedTask ? undefined : task}
         project={project}
         rows={rows}
@@ -204,7 +230,7 @@ export function TaskDetail({
                 {task.assignee || "Без исполнителя"}
               </span>
             </span>
-            {dueDate && Number.isFinite(dueDate.getTime()) && (
+            {dueDate && (
               <span className={detailChip} aria-label="Срок">
                 <CalendarDays aria-hidden className="text-muted-foreground" />
                 <time dateTime={task.dueDate ?? undefined}>{dueDateFormatter.format(dueDate)}</time>
@@ -247,19 +273,26 @@ export function TaskDetail({
             taskId={taskId}
             projectId={projectId}
             creatingTree={creatingTree}
+            onLinkEditing={setLinkEditing}
             rows={rows}
             columns={columns}
-            onOpen={onOpenTask}
+            onOpen={(id, task) => {
+              if (!onOpenTask(id, task)) {
+                setHeaderFeedback("Сначала открепите проект, чтобы перейти к задаче другой доски.");
+              }
+            }}
             onExternal={open}
-            actions={
+            actions={onReturnToEditor ? (
+              <Button size="sm" variant="outline" onClick={onReturnToEditor}>Вернуться к открытой форме</Button>
+            ) : (
               <div className="grid grid-cols-1 gap-2">
                 {action ? (
                   <div ref={formArea} tabIndex={-1} className="min-w-0 outline-none">
                     {action === "chat" ? (
-                      <ChatForm {...{ draftScope, projectId, task, catalog }} onClose={close} />
+                      <ChatForm {...{ connectionId, draftScope, projectId, task, catalog }} onClose={close} />
                     ) : (
                       <WorktreeForm
-                        {...{ draftScope, projectId, task, catalog }}
+                        {...{ connectionId, draftScope, projectId, task, catalog }}
                         onClose={close}
                       />
                     )}
@@ -306,7 +339,7 @@ export function TaskDetail({
                 )}
                 {feedback && feedback !== pendingMessage?.notice && <Status>{feedback}</Status>}
               </div>
-            }
+            )}
           />
         </div>
       )}

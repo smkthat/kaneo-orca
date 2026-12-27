@@ -28,12 +28,12 @@ export function cliCommand(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, ex
 const command = cliCommand(process.platform, process.env)
 const unavailable = 'Не удалось запустить Orca CLI. Проверьте установку и ORCA_CLI_COMMAND.'
 
-export async function execute(args: string[], maxBuffer: number, timeout: number) {
+export async function execute(args: string[], maxBuffer: number, timeout: number, signal?: AbortSignal) {
   // Заметка и текст поручения должны оставаться отдельными аргументами без разбора оболочкой.
   if (!command || (process.platform === 'win32' && /\.(cmd|bat)$/i.test(command))) {
     throw Object.assign(new Error(unavailable), { code: 'ENOENT' })
   }
-  return exec(command, args, { timeout, maxBuffer, windowsHide: true })
+  return exec(command, args, { timeout, maxBuffer, windowsHide: true, signal })
 }
 
 export type CliResponse = {
@@ -69,11 +69,20 @@ export function cliFailure(error: unknown): CliResponse {
   return { ok: false, error: { code: timeout ? 'runtime_timeout' : 'invalid_runtime_response' } }
 }
 
-export async function run(args: string[], maxBuffer = 1024 * 1024, timeout = 20_000, environment: string | null = 'local') {
+export async function run(args: string[], maxBuffer = 1024 * 1024, timeout = 20_000, environment: string | null = 'local', signal?: AbortSignal) {
   try {
-    const { stdout } = await execute([...args, ...(environment ? ['--environment', environment] : []), '--json'], maxBuffer, timeout)
+    const { stdout } = await execute([...args, ...(environment ? ['--environment', environment] : []), '--json'], maxBuffer, timeout, signal)
     return parseCliResponse(stdout)
   } catch (error) {
     return cliFailure(error)
   }
+}
+
+/** Target the local plugin key. Any other CLI result requires manual opening. */
+export async function openKaneoPanel(signal: AbortSignal, invoke = run) {
+  signal.throwIfAborted()
+  const response = await invoke(['plugin', 'open', 'local.kaneo', '--panel', 'kaneo'], 65536, 5000, 'local', signal)
+  signal.throwIfAborted()
+  if (!response.ok || response.result?.pluginKey !== 'local.kaneo' || response.result?.panelId !== 'kaneo' ||
+      response.result?.kind !== 'panel') throw new Error('Откройте панель Kaneo вручную.')
 }

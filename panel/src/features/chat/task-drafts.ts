@@ -21,6 +21,12 @@ function notifyChanges() {
   for (const listener of listeners) listener();
 }
 
+export function usePendingActions() {
+  return useSyncExternalStore(subscribe, () =>
+    Array.from(drafts.values()).some((draft) => draft.busy || draft.pendingMessage || draft.unconfirmed),
+  );
+}
+
 export function clearTaskDrafts() {
   drafts.clear();
   notifyChanges();

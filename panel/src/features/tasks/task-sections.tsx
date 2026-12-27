@@ -81,6 +81,7 @@ function Activity({
 export function TaskSections({
   taskId,
   creatingTree,
+  onLinkEditing,
   projectId,
   rows,
   columns,
@@ -90,6 +91,7 @@ export function TaskSections({
 }: {
   taskId: string;
   creatingTree: boolean;
+  onLinkEditing: (active: boolean) => void;
   projectId: string;
   rows: TaskRow[];
   columns: TaskColumn[];
@@ -228,7 +230,7 @@ export function TaskSections({
           )
         )}
       </section>
-      <LinkedTrees projectId={projectId} taskId={taskId} creating={creatingTree} />
+      <LinkedTrees projectId={projectId} taskId={taskId} creating={creatingTree} onEditing={onLinkEditing} />
       {actions}
       <section aria-label="Активность" className="border-t border-border/80 pt-4">
         <SectionHeader title="Активность" />

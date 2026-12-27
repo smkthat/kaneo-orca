@@ -35,6 +35,20 @@ test('дефисы в поручении и заметке не меняют п�
   }
 })
 
+test('local chats ignore remote ID collisions and ambiguous local ownership', () => {
+  const chats = [{ id: 'chat', label: 'Chat', workspace: '', worktreeId: 'repo::tree', updatedAt: 1 }]
+  const local = { id: 'repo::tree', hostId: 'local', projectId: 'local-group' }
+  const ssh = { ...local, hostId: 'ssh:peer', projectId: 'other' }
+  const projects = [{ id: local.projectId, sourceRepoIds: ['repo'] }, { id: ssh.projectId }]
+  for (const rows of [[local, ssh], [ssh, local]]) {
+    assert.equal(groupChats(chats, rows, projects)[0].id, local.projectId)
+  }
+  const conflict = { ...local, projectId: 'other' }
+  for (const rows of [[local, conflict], [conflict, local]]) {
+    assert.equal(groupChats(chats, rows, projects)[0].id, 'workspace:unassigned')
+  }
+})
+
 test('собирает чаты основного и дополнительных деревьев одного проекта по общему ID', () => {
   const chats = [
     { id: 'old', label: 'Old', workspace: 'feature', worktreeId: 'old-tree', updatedAt: 1 },

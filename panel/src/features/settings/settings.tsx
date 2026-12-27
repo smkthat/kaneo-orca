@@ -5,22 +5,31 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/cn";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
-import type { PanelState, ProjectLink } from "../../../../plugin/src/protocol";
+import type {
+  FollowMode,
+  LinkCatalog,
+  PanelState,
+  ProjectLink,
+  WorkflowChange,
+  WorkflowPreferences,
+} from "../../../../plugin/src/protocol";
 import { Field, IconButton, Picker, projectGroups, Status, type Choice } from "../../app/controls";
 import { segmentedGroupClass, segmentedItemClass } from "../../app/segmented-control";
 import { describeError, request } from "../../integration/orca/bridge";
-import { defaultPattern, idToken, resolveLink, type ProjectCatalog } from "./project-links";
+import { idToken, linkDraft, projectChoices, projectMode, type ProjectCatalog } from "./project-links";
 
 const compactButton = "h-7 px-2.5 text-xs sm:h-7 sm:text-xs";
 const compactInput = "h-7 [&_[data-slot=input]]:h-full [&_[data-slot=input]]:text-[13px]";
 const settingsContent = "mx-auto w-full min-w-0 max-w-xl px-3 py-3 sm:px-4";
 
 export function Settings({
+  initialTab,
   connection,
   onBack,
   onConnection,
   onLinksChanged,
 }: {
+  initialTab: "connection" | "links";
   connection: PanelState;
   onBack: () => void;
   onConnection: (action: () => Promise<PanelState>) => Promise<void>;
@@ -57,7 +66,7 @@ export function Settings({
   return (
     <section aria-label="Настройки" className="panel-scroll flex-1 text-[13px]">
       <Tabs
-        defaultValue="connection"
+        defaultValue={initialTab}
         className="gap-0 [&_[data-slot=label]]:text-xs [&_[role=status]]:text-xs"
       >
         <header className="sticky top-0 z-10 bg-background">
@@ -172,7 +181,7 @@ export function Settings({
         </TabsPanel>
         {connection.connected && (
           <TabsPanel value="links" className={settingsContent}>
-            <ProjectLinks onChange={onLinksChanged} />
+            <ProjectLinks initialProject={connection.projectId} onChange={onLinksChanged} />
           </TabsPanel>
         )}
       </Tabs>
@@ -180,11 +189,21 @@ export function Settings({
   );
 }
 
-function ProjectLinks({ onChange }: { onChange: () => void }) {
+async function loadOrcaChoices() {
+  try {
+    const { projects, warning } = await request("orcaProjects");
+    return { orca: projectChoices(projects), orcaWarning: warning ?? "" };
+  } catch (error) {
+    return { orca: [], orcaWarning: describeError(error, "Не удалось получить проекты Orca.") };
+  }
+}
+
+function ProjectLinks({ initialProject, onChange }: { initialProject: string; onChange: () => void }) {
   const [data, setData] = useState<{
     catalog: ProjectCatalog;
     orca: Choice[];
-    links: ProjectLink[];
+    saved: LinkCatalog;
+    orcaWarning: string;
   }>();
   const [editor, setEditor] = useState<ProjectLink>();
   const [feedback, setFeedback] = useState("");
@@ -198,9 +217,9 @@ function ProjectLinks({ onChange }: { onChange: () => void }) {
 
   useEffect(() => {
     let active = true;
-    Promise.all([request("projects"), request("orcaProjects"), request("projectLinks")])
-      .then(([catalog, { projects: orca }, { links }]) => {
-        if (active) setData({ catalog, orca, links });
+    Promise.all([request("projects"), loadOrcaChoices(), request("projectLinks")])
+      .then(([catalog, choices, saved]) => {
+        if (active) setData({ catalog, ...choices, saved });
       })
       .catch((error) => {
         if (active) setFeedback(describeError(error, "Не удалось загрузить привязки."));
@@ -223,18 +242,29 @@ function ProjectLinks({ onChange }: { onChange: () => void }) {
     ) : (
       <Status>Загружаем проекты…</Status>
     );
-  const { catalog, orca, links } = data;
-  const { projects } = catalog;
+  const { catalog, orca, orcaWarning, saved } = data;
+  const { links, revision } = saved;
+  const projects = projectChoices(
+    catalog.projects.map((project) => ({ ...project, label: project.name })),
+  ).map((project) => ({ ...project, name: project.label }));
+  const available = projects.filter((project) => !links.some((link) => link.kaneoId === project.id));
+  const existing = links.find((link) => link.kaneoId === editor?.kaneoId);
+  const canSave =
+    editor &&
+    projects.some((project) => project.id === editor.kaneoId) &&
+    orca.some((project) => project.id === editor.orcaId);
 
-  function draft(kaneoId: string): ProjectLink {
-    const link = resolveLink(kaneoId, catalog, orca, links);
-    return { kaneoId, orcaId: link?.orcaId ?? "", pattern: link?.pattern ?? defaultPattern };
+  async function retryOrca() {
+    setBusy(true);
+    const choices = await loadOrcaChoices();
+    setData((current) => current && { ...current, ...choices });
+    setBusy(false);
   }
 
   function openEditor(kaneoId: string, trigger: HTMLButtonElement) {
     editorTrigger.current = trigger;
     setFeedback("");
-    setEditor(draft(kaneoId));
+    setEditor(linkDraft(kaneoId, links));
     requestAnimationFrame(() => editorHeading.current?.focus());
   }
 
@@ -246,26 +276,33 @@ function ProjectLinks({ onChange }: { onChange: () => void }) {
     });
   }
 
-  async function save(action: () => Promise<{ links: ProjectLink[] }>) {
+  async function save(action: () => Promise<LinkCatalog>) {
     if (busy) return;
     setBusy(true);
     setFeedback("");
     try {
       const result = await action();
-      setData({ catalog, orca, links: result.links });
+      setData({ catalog, orca, orcaWarning, saved: result });
       onChange();
       closeEditor();
     } catch (error) {
-      setFeedback(describeError(error, "Не удалось изменить привязку."));
+      const message = describeError(error, "Не удалось изменить привязку.");
+      const latest = await request("projectLinks").catch(() => undefined);
+      if (latest && latest.revision !== revision) {
+        setData({ catalog, orca, orcaWarning, saved: latest });
+        setFeedback("Привязки изменились. Список обновлён. Проверьте выбор перед сохранением.");
+        onChange();
+      } else {
+        setFeedback(message);
+      }
     } finally {
       setBusy(false);
     }
   }
 
-  const rows = projects.flatMap((project) => {
-    const link = resolveLink(project.id, catalog, orca, links);
-    return link ? [{ project, link }] : [];
-  });
+  const kaneoName = (id: string) =>
+    projects.find((row) => row.id === id)?.name ?? "Недоступен · " + id;
+  const orcaName = (id: string) => orca.find((row) => row.id === id)?.label ?? "Недоступен · " + id;
   return (
     <div className="grid grid-cols-1 gap-2.5">
       <div className="flex items-center justify-between gap-2">
@@ -274,47 +311,40 @@ function ProjectLinks({ onChange }: { onChange: () => void }) {
           ref={addButton}
           label="Добавить привязку"
           className="size-7"
-          disabled={!projects.length || !orca.length || busy}
+          disabled={!available.length || !orca.length || busy || !!editor}
           onClick={(event) => openEditor("", event.currentTarget)}
         >
           <Plus className="size-4" />
         </IconButton>
       </div>
       <p className="text-xs leading-relaxed text-muted-foreground">
-        Автоматическая привязка работает при единственном совпадении названия в обеих системах.
-        Ручная привязка имеет приоритет.
+        Привязка задаёт проект Orca для чатов и рабочих деревьев. Режим переключения задаётся отдельно.
       </p>
-      {!orca.length && <Status>В Orca пока нет проектов.</Status>}
+      {orcaWarning ? (
+        <Status retry={busy ? undefined : retryOrca}>{orcaWarning}</Status>
+      ) : (
+        !orca.length && <Status>В Orca пока нет проектов.</Status>
+      )}
       {catalog.warning && <Status>{catalog.warning}</Status>}
-      {rows.length ? (
+      {links.length ? (
         <ul className="divide-y divide-border/60 rounded-lg border border-border/80 bg-card">
-          {rows.map(({ project, link }) => (
-            <li key={project.id} className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+          {links.map((link) => (
+            <li key={link.kaneoId} className="flex items-center justify-between gap-2 px-2.5 py-1.5">
               <div className="min-w-0">
-                <p className="break-words">
-                  {project.name} →{" "}
-                  {orca.find((row) => row.id === link.orcaId)?.label ?? "Проект Orca недоступен"}
+                <p className="[overflow-wrap:anywhere]">
+                  {kaneoName(link.kaneoId)} → {orcaName(link.orcaId)}
                 </p>
-                <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                  {!links.some((row) => row.kaneoId === project.id) && (
-                    <Badge variant="secondary" size="sm" className="px-1.5">
-                      auto
-                    </Badge>
-                  )}
-                  <code className="break-all text-xs text-muted-foreground">
-                    {links.some((row) => row.kaneoId === project.id)
-                      ? link.pattern
-                      : "Шаблон Kaneo или task/{id}"}
-                  </code>
-                </div>
+                <code className="break-all text-xs text-muted-foreground">
+                  {link.pattern || "Шаблон Kaneo или task/{id}"}
+                </code>
               </div>
               <Button
                 size="xs"
                 className={compactButton}
                 variant="ghost"
-                disabled={busy}
-                aria-label={`Изменить привязку ${project.name}`}
-                onClick={(event) => openEditor(project.id, event.currentTarget)}
+                disabled={busy || !!editor}
+                aria-label={`Изменить привязку ${kaneoName(link.kaneoId)}`}
+                onClick={(event) => openEditor(link.kaneoId, event.currentTarget)}
               >
                 Изменить
               </Button>
@@ -331,8 +361,10 @@ function ProjectLinks({ onChange }: { onChange: () => void }) {
           className="grid grid-cols-1 gap-2.5 rounded-lg border border-border/80 bg-card p-2.5"
           onSubmit={(event) => {
             event.preventDefault();
-            if (editor.kaneoId && editor.orcaId)
-              void save(() => request("saveProjectLink", editor));
+            if (canSave) {
+              const input = { ...editor, pattern: editor.pattern.trim(), revision };
+              void save(() => request("saveProjectLink", input));
+            }
           }}
         >
           <h3 ref={editorHeading} id={editorTitleId} tabIndex={-1} className="font-medium">
@@ -342,16 +374,23 @@ function ProjectLinks({ onChange }: { onChange: () => void }) {
             size="sm"
             label="Проект Kaneo"
             value={editor.kaneoId}
-            disabled={busy}
-            groups={projectGroups(projects)}
-            onChange={(id) => setEditor(draft(id))}
+            disabled={busy || !!existing}
+            groups={projectGroups(existing ? projects : available)}
+            placeholder={editor.kaneoId ? kaneoName(editor.kaneoId) : "Выберите проект"}
+            onChange={(id) => setEditor(linkDraft(id, links))}
           />
+          {existing && (
+            <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+              Сейчас привязан {orcaName(existing.orcaId)}. Выберите проект Orca для сохранения.
+            </p>
+          )}
           <Picker
             size="sm"
             label="Проект Orca"
             value={editor.orcaId}
-            disabled={busy}
+            disabled={busy || !editor.kaneoId}
             options={orca}
+            placeholder="Выберите проект"
             onChange={(orcaId) => setEditor({ ...editor, orcaId })}
           />
           <Field label="Шаблон ветки">
@@ -362,7 +401,7 @@ function ProjectLinks({ onChange }: { onChange: () => void }) {
                 id={id}
                 name="branchPattern"
                 value={editor.pattern}
-                required
+                placeholder="Шаблон Kaneo или task/{id}"
                 maxLength={100}
                 spellCheck={false}
                 ref={patternInput}
@@ -399,11 +438,12 @@ function ProjectLinks({ onChange }: { onChange: () => void }) {
               type="submit"
               size="xs"
               className={compactButton}
-              disabled={busy || !editor.kaneoId || !editor.orcaId}
+              disabled={busy || !canSave}
             >
               Сохранить
             </Button>
             <Button
+              type="button"
               variant="outline"
               size="xs"
               className={compactButton}
@@ -412,14 +452,15 @@ function ProjectLinks({ onChange }: { onChange: () => void }) {
             >
               Отмена
             </Button>
-            {links.some((link) => link.kaneoId === editor.kaneoId) && (
+            {existing && (
               <Button
+                type="button"
                 variant="ghost"
                 size="xs"
                 className={compactButton}
                 disabled={busy}
                 onClick={() =>
-                  save(() => request("removeProjectLink", { kaneoId: editor.kaneoId }))
+                  save(() => request("removeProjectLink", { kaneoId: editor.kaneoId, revision }))
                 }
               >
                 Удалить ручную привязку
@@ -429,6 +470,193 @@ function ProjectLinks({ onChange }: { onChange: () => void }) {
         </form>
       )}
       {feedback && <Status>{feedback}</Status>}
+      <WorkflowSettings
+        initialProject={initialProject}
+        projects={projects}
+        kaneoName={kaneoName}
+        orcaName={orcaName}
+      />
     </div>
+  );
+}
+
+const followModes: { id: FollowMode; label: string }[] = [
+  { id: "ask", label: "Спрашивать" },
+  { id: "follow", label: "Переключать автоматически" },
+  { id: "stay", label: "Оставаться в текущем проекте" },
+];
+
+function WorkflowSettings({
+  initialProject,
+  projects,
+  kaneoName,
+  orcaName,
+}: {
+  initialProject: string;
+  projects: ProjectCatalog["projects"];
+  kaneoName: (id: string) => string;
+  orcaName: (id: string) => string;
+}) {
+  const [preferences, setPreferences] = useState<WorkflowPreferences>();
+  const pendingRead = useRef<AbortController | null>(null);
+  const [projectId, setProjectId] = useState(
+    projects.some((project) => project.id === initialProject) ? initialProject : "",
+  );
+  const [loadError, setLoadError] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const [retry, setRetry] = useState(0);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    function refresh() {
+      pendingRead.current?.abort();
+      const controller = new AbortController();
+      pendingRead.current = controller;
+      const { signal } = controller;
+      request("workflowPreferences", undefined, { signal })
+        .then((result) => {
+          if (signal.aborted) return;
+          setLoadError("");
+          setPreferences(result);
+        })
+        .catch((error) => {
+          if (!signal.aborted) setLoadError(describeError(error, "Не удалось загрузить настройки."));
+        });
+    }
+    const subscription = window.orca?.plugin?.on("workflow.changed", refresh);
+    refresh();
+    return () => {
+      subscription?.dispose();
+      pendingRead.current?.abort();
+    };
+  }, [retry]);
+
+  async function update(change: WorkflowChange) {
+    if (!preferences || busy) return;
+    pendingRead.current?.abort();
+    setBusy(true);
+    setFeedback("");
+    const revision = preferences.revision;
+    try {
+      const saved = await request("updateWorkflow", { revision, change });
+      setLoadError("");
+      setPreferences((current) => current?.revision === revision ? saved : current);
+    } catch (error) {
+      const latest = await request("workflowPreferences").catch(() => undefined);
+      if (latest) {
+        setLoadError("");
+        setPreferences((current) => current?.revision === revision ? latest : current);
+      }
+      setFeedback(
+        latest && latest.revision !== revision
+          ? "Настройки изменились. Проверьте обновлённые значения и повторите выбор."
+          : describeError(error, "Не удалось изменить настройки переключения."),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!preferences) {
+    return loadError ? (
+      <Status
+        retry={() => {
+          setLoadError("");
+          setRetry((value) => value + 1);
+        }}
+      >
+        {loadError}
+      </Status>
+    ) : (
+      <Status>Загружаем настройки переключения…</Status>
+    );
+  }
+
+  return (
+    <section className="grid min-w-0 grid-cols-1 gap-2.5 border-t border-border/80 pt-3">
+      <h2 className="text-sm font-medium">Переключение проектов</h2>
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        Что делать при переходе в рабочее дерево Orca, связанное с другим проектом Kaneo?
+      </p>
+      <Picker
+        size="sm"
+        label="Общий режим"
+        options={followModes}
+        disabled={busy}
+        value={preferences.mode}
+        onChange={(id) => {
+          const mode = followModes.find((item) => item.id === id);
+          if (mode) void update({ kind: "mode", mode: mode.id });
+        }}
+      />
+      <Picker
+        size="sm"
+        label="Проект для переключения"
+        groups={projectGroups(projects)}
+        disabled={busy}
+        value={projectId}
+        placeholder="Выберите проект Kaneo"
+        onChange={setProjectId}
+      />
+      <Picker
+        size="sm"
+        label="Режим проекта"
+        options={[{ id: "inherit", label: "Наследовать общий режим" }, ...followModes]}
+        disabled={busy || !projectId}
+        value={projectId ? projectMode(preferences.overrides, projectId) : ""}
+        placeholder="Сначала выберите проект"
+        onChange={(id) => {
+          const mode = id === "inherit" ? id : followModes.find((item) => item.id === id)?.id;
+          if (projectId && mode) void update({ kind: "override", projectId, mode });
+        }}
+      />
+      {preferences.dismissed.length > 0 && (
+        <>
+          <h3 className="font-medium">Скрытые предложения привязки</h3>
+          <ul className="divide-y divide-border/60 rounded-lg border border-border/80 bg-card">
+            {preferences.dismissed.map(({ kaneoId, orcaId }) => (
+              <li
+                key={JSON.stringify([kaneoId, orcaId])}
+                className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5"
+              >
+                <span className="min-w-0 [overflow-wrap:anywhere]">
+                  {kaneoName(kaneoId)} → {orcaName(orcaId)}
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  className={compactButton}
+                  disabled={busy}
+                  onClick={() => update({ kind: "reset", kaneoId, orcaId })}
+                >
+                  Показать снова
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {loadError && <Status>{loadError}</Status>}
+      {feedback && <Status>{feedback}</Status>}
+      <div className="grid gap-2 border-t border-border/80 pt-3">
+        <Picker
+          size="sm"
+          label="Отображение рабочих деревьев"
+          value={preferences.treeLayout}
+          disabled={busy}
+          options={[
+            { id: "rows", label: "Строки" },
+            { id: "chips", label: "Чипы" },
+          ]}
+          onChange={(layout) => {
+            if (layout === "rows" || layout === "chips") void update({ kind: "treeLayout", layout });
+          }}
+        />
+        <p className="text-xs text-muted-foreground">
+          Для всех карточек этого аккаунта на текущем сервере Kaneo.
+        </p>
+      </div>
+    </section>
   );
 }

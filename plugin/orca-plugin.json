@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "kaneo",
   "name": "Kaneo",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Просмотр задач Kaneo, поручения в выбранный чат и рабочие деревья Orca.",
   "engines": {
     "orca": ">=1.4.282"
@@ -11,6 +11,14 @@
   "pluginApi": 1,
   "main": "src/worker.ts",
   "contributes": {
+    "commands": [
+      { "id": "kaneo.primary", "title": "Открыть основную задачу", "when": "workspace" },
+      { "id": "kaneo.links", "title": "Связанные задачи", "when": "workspace" }
+    ],
+    "statusBarItems": [
+      { "id": "active-tree", "text": "Kaneo", "icon": "blocks", "tooltip": "Связанные задачи", "command": "kaneo.links" }
+    ],
+    "events": [{ "on": "workspace.changed" }],
     "panels": [
       {
         "id": "kaneo",
@@ -21,6 +29,7 @@
     ]
   },
   "capabilities": [
+    { "kind": "workspace:read" },
     {
       "kind": "secrets:own"
     },

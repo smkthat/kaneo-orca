@@ -97,3 +97,59 @@ test('ограничивает очередь брошенных досок и �
   assert.throws(() => pages.tasks('scope', { ...board, tasks: [task(1, 'Я'.repeat(400_000))] }), /строка доски/)
   assert.throws(() => pages.tasks('scope', { ...board, tasks: Array(17).fill(board.tasks[0]) }), /Доска Kaneo слишком велика/)
 })
+
+test('pages 2500 worktrees and oversized primary candidate lists under the bridge budget', () => {
+  const pages = createBoardPages()
+  const trees = Array.from({ length: 2500 }, (_, i) => ({
+    id: 'opaque-' + i, environment: 'local', branch: 'feature/' + 'ж'.repeat(240), primary: true,
+    unresolved: false, status: 'available' as const, tree: null,
+    replacements: i === 5 ? Array.from({ length: 10000 }, (_, j) => ({
+      projectId: 'q', taskId: 'u' + j, label: 'long-label-' + 'a'.repeat(72),
+    })) : [],
+  }))
+  const work = { trees, complete: false, layout: 'rows' as const, warning: 'partial', revision: 'r' }
+  let page = pages.linkedWork('one', work)
+  const ids = new Set<string>()
+  let count = 0
+  assert.ok(page.cursor)
+  assert.throws(() => pages.linkedWork('other', page.cursor!))
+  for (;;) {
+    checkSize(page)
+    assert.equal(page.revision, 'r')
+    for (const link of page.trees) {
+      ids.add(link.id)
+      count += link.replacements.length
+    }
+    if (!page.cursor) break
+    page = pages.linkedWork('one', page.cursor)
+  }
+  assert.equal(ids.size, trees.length)
+  assert.equal(count, 10000)
+})
+
+test('page a large navigation list by receiver and keep only the primary for a direct card', () => {
+  const pages = createBoardPages()
+  const entries = Array.from({ length: 10_001 }, (_, index) => ({
+    taskId: 'task-' + index, projectId: 'project', primary: index === 0, key: 'APP-' + index, title: 'Review',
+  }))
+  const target = {
+    connectionId: 'c', focus: 'focus', revision: 'r', projectId: 'project', branch: 'main', entries,
+    tree: { hostId: 'local', id: 'opaque', environment: 'local', projectId: 'group' },
+  }
+  const card = pages.navigation('a', { ...target, mode: 'card' })
+  checkSize(card)
+  assert.deepEqual(card.entries, [entries[0]])
+  let part = pages.navigation('a', { ...target, mode: 'list' })
+  const all = [...part.entries]
+  checkSize(part)
+  assert.ok(part.cursor)
+  while (part.cursor) {
+    const cursor = part.cursor
+    assert.throws(() => pages.navigation('b', cursor))
+    part = pages.navigation('a', cursor)
+    assert.throws(() => pages.navigation('a', cursor))
+    checkSize(part)
+    all.push(...part.entries)
+  }
+  assert.deepEqual(all, entries)
+})

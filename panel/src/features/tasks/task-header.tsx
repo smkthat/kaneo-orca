@@ -22,6 +22,7 @@ import {
   GitBranch,
   Hash,
   Link2,
+  Star,
 } from "lucide-react";
 import { useEffect, useRef, useState, type Ref } from "react";
 import type { ProjectRef, TaskCard, TaskRow } from "../../../../plugin/src/protocol";
@@ -74,6 +75,8 @@ export function TaskHeader({
   task,
   project,
   rows,
+  favorite,
+  onFavorite,
   backRef,
   onBack,
   onSelect,
@@ -84,6 +87,8 @@ export function TaskHeader({
   task?: TaskCard;
   project?: ProjectRef;
   rows: TaskRow[];
+  favorite: boolean;
+  onFavorite?: () => void;
   backRef: Ref<HTMLButtonElement>;
   onBack: () => void;
   onSelect: (id: string) => void;
@@ -235,6 +240,15 @@ export function TaskHeader({
       </div>
       {task && (
         <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+          <IconButton
+            label={favorite ? "Убрать из избранного" : "Добавить в избранное"}
+            className={iconClass}
+            aria-pressed={favorite}
+            disabled={!onFavorite}
+            onClick={onFavorite}
+          >
+            <Star className={favorite ? "fill-current" : ""} />
+          </IconButton>
           {url && window.orca?.shell && (
             <IconButton
               label="Открыть в Kaneo"
