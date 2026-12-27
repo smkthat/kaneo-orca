@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { knownWorktrees, worktreeArgs } from "../plugin/src/chat.ts";
 import { cliCommand, cliFailure, parseCliResponse } from "../plugin/src/orca-cli.ts";
 import { chatReceipt, replayOnce, worktreeReceipt } from "../plugin/src/orca-receipts.ts";
-import { linkedTrees } from "../plugin/src/tree-links.ts";
+import { availability, treeIdentity } from "../plugin/src/tree-links.ts";
 
 const session = "13579246-1234-4567-89ab-cd0123456789";
 const requestId = "c0ffee00-cafe-4321-8765-123456789abc";
@@ -213,23 +213,17 @@ test("show short local branches in receipts without changing the source referenc
 });
 
 test("display current and saved local branches consistently after reopening a task", async () => {
-  const saved = [{ id: tree.id, branch: "refs/heads/feature/saved", environment: "local" }];
-  const storage = { get: async () => saved };
+  const saved = { ...tree, hostId: "local", projectId: "repo", branch: "refs/heads/feature/saved" };
+  const ref = treeIdentity("local", saved);
   for (const [trees, status, expected] of [
-    [[{ id: tree.id, branch: "refs/heads/feature/live" }], "available", "feature/live"],
+    [[{ ...saved, branch: "refs/heads/feature/live" }], "available", "feature/live"],
     [[], "missing", "feature/saved"],
     [null, "unknown", "feature/saved"],
   ]) {
-    const cli = {
-      async listKnownWorktrees() {
-        if (!trees) throw new Error("offline");
-        return { trees, truncated: false };
-      },
-    };
-    const [linked] = await linkedTrees(storage, "key", cli);
+    const linked = availability(ref, saved.branch, trees && { trees, truncated: false });
     assert.equal(linked.status, status);
     assert.equal(linked.branch, expected);
-    assert.equal(saved[0].branch, "refs/heads/feature/saved");
+    assert.equal(saved.branch, "refs/heads/feature/saved");
   }
 });
 

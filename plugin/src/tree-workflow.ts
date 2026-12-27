@@ -1,0 +1,221 @@
+/** Bind account-local worktree links to verified Kaneo tasks and Orca inventory. */
+import type { OrcaWorkerApi } from 'orca/worker'
+import { getTaskSummary, type Config, type Project } from './api.ts'
+import type * as hostCli from './chat.ts'
+import { displayBranch } from './git-ref.ts'
+import type { LinkedWork, TaskSelection, TreeChoice, TreeRef } from './protocol.ts'
+import { taskKey } from './task-reader.ts'
+import {
+  attach, availability, detach, findLinks, labelTask, legacyCovered, loadIndex, migrateBoard,
+  promote, reverseLinks, sameTree, saveIndex, treeKey, type Inventory,
+} from './tree-links.ts'
+import type { TreeIndex } from './tree-store.ts'
+import { preferences, revision } from './workflow-preferences.ts'
+import { identifyLocal } from './workspace-context.ts'
+
+type Connection = Config & { connectionId: string }
+type Services<C extends Connection> = {
+  connection(): Promise<C>
+  account(config: C): string
+  serialize<T>(action: () => Promise<T>): Promise<T>
+  projects(config: C, refresh: boolean, warn?: (message: string) => void, signal?: AbortSignal): Promise<Project[]>
+  signal(request: AbortSignal): AbortSignal
+}
+const stale = 'Связи изменились. Обновите список и повторите выбор.'
+const incomplete = 'Проверены не все связи. Обновите доску исходного проекта и проверьте доступность Orca.'
+const stamp = (config: Connection, data: TreeIndex) => revision(config.connectionId, data.generation)
+
+function inventoryReader(cli: typeof hostCli) {
+  let allowed: Promise<string[]> | undefined
+  const loaded = new Map<string, Promise<Inventory>>()
+  return async (environment: string) => {
+    if (environment !== 'local') {
+      allowed ??= cli.listWorktreeEnvironments().then(rows => rows.map(row => row.id))
+      if (!(await allowed).includes(environment)) throw new Error('Окружение недоступно.')
+    }
+    if (!loaded.has(environment)) loaded.set(environment, cli.listKnownWorktrees(environment))
+    return loaded.get(environment)!
+  }
+}
+
+/** Rebuild candidates from all three sources on save, never from a branch or a panel label. */
+async function choices(orca: OrcaWorkerApi, cli: typeof hostCli, key: string, signal: AbortSignal) {
+  const unavailable = { choices: [], warning: 'Не удалось проверить локальные рабочие деревья Orca.' }
+  if (!orca.grantedCapabilities?.includes('workspace:read') ||
+      !orca.host?.has?.('workspace.list') || !orca.host.has('project.list')) return unavailable
+  const [workspaces, repos, inventory] = await Promise.all([
+    orca.host.call('workspace.list', undefined, { signal }),
+    orca.host.call('project.list', undefined, { signal }),
+    cli.localInventory(),
+  ])
+  signal.throwIfAborted()
+  if (workspaces.truncated || repos.truncated || !inventory.complete) return unavailable
+  const result: TreeChoice[] = []
+  for (const workspace of workspaces.workspaces) {
+    const row = identifyLocal(workspace.id, workspaces.workspaces, repos.projects, inventory)
+    if (!row) continue
+    const group = inventory.projects.find(p => p.id === row.projectId)
+    const source = inventory.trees.find(t => t.id === row.id && t.hostId === row.hostId && t.projectId === row.projectId)
+    if (!source) continue
+    const branch = displayBranch(typeof source.branch === 'string' ? source.branch : '')
+    const tree = { ...row, id: revision(row.id) }
+    const label = String(group?.displayName || row.projectId) + ' · ' + tree.id.slice(0, 8)
+    const suggested = branch.toLowerCase().split(/[^a-z0-9-]+/).some(part => part === key.toLowerCase() ||
+      part.startsWith(key.toLowerCase() + '-'))
+    result.push({ tree, label, branch, suggested })
+  }
+  return { choices: result }
+}
+
+export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, cli: typeof hostCli, services: Services<C>) {
+  const { connection, account, serialize, projects } = services
+  const { storage } = orca
+  const failedImports = new Set<string>()
+  const failedCreations = new Set<string>()
+  const notify = () => orca.panels.post('treeLinks.changed', {})
+  const snapshot = (config: C) => serialize(() => loadIndex(storage, account(config)))
+
+  async function importBoard(config: C, projectId: string, tasks: { id: string; key: string }[], signal: AbortSignal) {
+    const scope = account(config)
+    const key = scope + ':' + projectId
+    try {
+      const data = await snapshot(config)
+      const result = await migrateBoard(storage, scope, projectId, tasks, data, inventoryReader(cli), signal)
+      signal.throwIfAborted()
+      if (result.changed) await serialize(() => saveIndex(storage, scope, data, signal))
+      if (result.complete) failedImports.delete(key)
+      else failedImports.add(key)
+      if (result.changed) notify()
+    } catch {
+      signal.throwIfAborted()
+      failedImports.add(key)
+    }
+  }
+
+  /** Creation has already happened, even if the panel disconnected during the CLI call. */
+  async function created(config: C, task: TaskSelection, key: string, tree: TreeRef, branch: string) {
+    const scope = account(config)
+    try {
+      await serialize(async () => {
+        const data = await loadIndex(storage, scope)
+        attach(data, task, tree, branch)
+        labelTask(data, task, key)
+        await saveIndex(storage, scope, data)
+      })
+    } catch {
+      failedCreations.add(scope)
+      return false
+    }
+    notify()
+    return true
+  }
+
+  async function access(config: C, task: TaskSelection, signal: AbortSignal) {
+    const catalog = await projects(config, false, undefined, signal)
+    const project = catalog.find(p => p.id === task?.projectId)
+    if (!project || typeof task?.taskId !== 'string' || !task.taskId.trim()) throw new Error('Задача недоступна.')
+    return { project, visible: new Set(catalog.map(p => p.id)) }
+  }
+
+  async function readWork(config: C, task: TaskSelection, data: TreeIndex, visible: Set<string>,
+    signal: AbortSignal): Promise<LinkedWork> {
+    const scope = account(config)
+    const read = inventoryReader(cli)
+    const trees = findLinks(data, task)
+    const source = treeKey(scope, task.projectId, task.taskId)
+    let complete = !failedCreations.has(scope) && !failedImports.has(scope + ':' + task.projectId) &&
+      await legacyCovered(storage, data, source)
+    await Promise.all(trees.map(async edge => {
+      if (!edge.tree) complete = false
+      else {
+        const inventory = await read(edge.environment).catch(() => null)
+        Object.assign(edge, availability(edge.tree, edge.branch, inventory))
+        if (edge.status === 'unknown') complete = false
+      }
+      const allowed = edge.replacements.filter(t => visible.has(t.projectId))
+      if (allowed.length !== edge.replacements.length) complete = false
+      edge.replacements = allowed
+    }))
+    const { treeLayout } = await preferences(storage, scope, config.connectionId)
+    signal.throwIfAborted()
+    return { trees, complete, layout: treeLayout, revision: stamp(config, data), ...(!complete && { warning: incomplete }) }
+  }
+
+  orca.panels.handle('linkedWork', async (task, request) => {
+    const signal = services.signal(request.signal)
+    const config = await connection()
+    const { visible } = await access(config, task, signal)
+    return readWork(config, task, await snapshot(config), visible, signal)
+  })
+
+  orca.panels.handle('treeChoices', async (task, request) => {
+    const signal = services.signal(request.signal)
+    const config = await connection()
+    const { project } = await access(config, task, signal)
+    const summary = await getTaskSummary(config, project.id, task.taskId, signal)
+    return choices(orca, cli, taskKey(summary, project), signal)
+  })
+
+  orca.panels.handle('linkedTasks', async (input, request) => {
+    const signal = services.signal(request.signal)
+    const config = await connection()
+    const tree = input?.tree
+    if (!tree || ![tree.environment, tree.hostId, tree.projectId, tree.id].every(x => typeof x === 'string' && x)) {
+      throw new Error('Укажите рабочее дерево.')
+    }
+    const data = await snapshot(config)
+    const result = reverseLinks(data, tree)
+    const scope = account(config)
+    let complete = !failedCreations.has(scope) && ![...failedImports].some(key => key.startsWith(scope + ':')) &&
+      await legacyCovered(storage, data)
+    const catalog = await projects(config, false, () => { complete = false }, signal)
+    const visible = new Set(catalog.map(p => p.id))
+    const tasks = result.tasks.filter(t => visible.has(t.projectId))
+    if (tasks.length !== result.tasks.length) complete = false
+    const primary = result.primary && visible.has(result.primary.projectId) ? result.primary : null
+    signal.throwIfAborted()
+    return { tasks, primary, connectionId: config.connectionId, revision: stamp(config, data), complete,
+      ...(!complete && { warning: incomplete }) }
+  })
+
+  type Edit = TaskSelection & { revision: string }
+  async function edit(task: Edit, request: AbortSignal,
+    apply: (data: TreeIndex, key: string, visible: Set<string>, signal: AbortSignal) => Promise<void>) {
+    const signal = services.signal(request)
+    const config = await connection()
+    const data = await snapshot(config)
+    signal.throwIfAborted()
+    if (task?.revision !== stamp(config, data)) throw new Error(stale)
+    const { project, visible } = await access(config, task, signal)
+    const summary = await getTaskSummary(config, project.id, task.taskId, signal)
+    const key = taskKey(summary, project)
+    await apply(data, key, visible, signal)
+    await serialize(() => saveIndex(storage, account(config), data, signal))
+    notify()
+    return readWork(config, task, data, visible, signal)
+  }
+
+  orca.panels.handle('linkExistingTree', (input, request) => edit(input, request.signal,
+    async (data, key, _, signal) => {
+      const list = await choices(orca, cli, key, signal)
+      const choice = list.choices.find(row => input.tree && sameTree(row.tree, input.tree))
+      if (!choice) throw new Error('Дерево недоступно. Обновите список.')
+      attach(data, input, choice.tree, choice.branch)
+      labelTask(data, input, key)
+    }))
+
+  orca.panels.handle('setPrimaryTask', (input, request) => edit(input, request.signal, async data => {
+    const edge = findLinks(data, input).find(link => link.id === input.edgeId)
+    if (!edge?.tree || availability(edge.tree, edge.branch,
+      await inventoryReader(cli)(edge.environment)).status !== 'available') throw new Error('Проверьте доступность дерева.')
+    promote(data, input, input.edgeId)
+  }))
+
+  orca.panels.handle('unlinkTaskTree', (input, request) => edit(input, request.signal, async (data, _, visible) => {
+    const edge = findLinks(data, input).find(link => link.id === input.edgeId)
+    if (edge?.replacements.some(t => !visible.has(t.projectId))) throw new Error('Не все связанные проекты доступны.')
+    detach(data, input, input.edgeId, input.replacement)
+  }))
+
+  return { importBoard, created }
+}

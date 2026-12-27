@@ -1,54 +1,206 @@
-import { createHash } from 'node:crypto'
+/** Reconcile per-task 0.3.0 records with one account-wide index keyed by exact tree identity. */
+import { revision } from './workflow-preferences.ts'
+import type { TreeGroup, TreeIndex } from './tree-store.ts'
+export { loadIndex, saveIndex } from './tree-store.ts'
 import { displayBranch } from './git-ref.ts'
-import type { OrcaWorkerApi } from 'orca/worker'
-import type { LinkedTree } from './protocol.ts'
-import type * as hostCli from './chat.ts'
+import type { Storage } from './tree-store.ts'
+import type { LinkedTree, TaskSelection, TreeLink, TreeRef } from './protocol.ts'
 
 type SavedTree = Omit<LinkedTree, 'status'>
-type Storage = OrcaWorkerApi['storage']
 
 export function treeKey(account: string, projectId: string, taskId: string) {
-  return 'trees-' + createHash('sha256').update(JSON.stringify([account, projectId, taskId])).digest('hex')
+  return 'trees-' + revision(account, projectId, taskId)
 }
 
-async function savedTrees(storage: Storage, key: string): Promise<SavedTree[]> {
+async function savedTrees(storage: Storage, key: string) {
   const values = await storage.get(key)
-  if (!Array.isArray(values)) return []
-  return values.slice(0, 10).flatMap(value => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return []
-    const { id, environment, branch } = value
-    return typeof id === 'string' && id && typeof environment === 'string' && environment && typeof branch === 'string'
-      ? [{ id, environment, branch }] : []
-  })
-}
-
-export async function rememberTree(storage: Storage, key: string, tree: SavedTree) {
-  const previous = await savedTrees(storage, key)
-  const rest = previous.filter(row => row.environment !== tree.environment || row.id !== tree.id)
-  await storage.set(key, [tree, ...rest.slice(0, 9)])
-}
-
-export async function linkedTrees(storage: Storage, key: string, cli: typeof hostCli): Promise<LinkedTree[]> {
-  const { listKnownWorktrees, listWorktreeEnvironments } = cli
-  const saved = await savedTrees(storage, key)
-  const environments = new Set(saved.map(tree => tree.environment))
-  // Проверяем только известные окружения, по одному запросу на окружение.
-  const allowed = new Set(['local'])
-  if (saved.some(tree => tree.environment !== 'local')) {
-    for (const row of await listWorktreeEnvironments().catch(() => [])) allowed.add(row.id)
-  }
-  const snapshots = new Map<string, Awaited<ReturnType<typeof listKnownWorktrees>>>()
-  await Promise.all([...environments].filter(id => allowed.has(id)).map(async id => {
-    const snapshot = await listKnownWorktrees(id).catch(() => null)
-    if (snapshot) snapshots.set(id, snapshot)
-  }))
-  return saved.map(tree => {
-    const snapshot = snapshots.get(tree.environment)
-    const current = snapshot?.trees.find(row => row.id === tree.id)
-    return {
-      ...tree,
-      branch: displayBranch(current?.branch || tree.branch),
-      status: current ? 'available' : !snapshot || snapshot.truncated ? 'unknown' : 'missing',
+  const records: SavedTree[] = []
+  if (Array.isArray(values)) {
+    for (const value of values) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+      const { id, environment, branch } = value
+      if (typeof id === 'string' && id && typeof environment === 'string' && environment && typeof branch === 'string') {
+        records.push({ id, environment, branch })
+      }
     }
+  }
+  return { records, valid: Array.isArray(values) && values.length === records.length }
+}
+
+export type Inventory = {
+  trees: { id: string; branch: string; projectId?: string; hostId?: string }[]
+  truncated: boolean
+}
+type InventoryReader = (environment: string) => Promise<Inventory>
+const sameTask = (a: TaskSelection | null, b: TaskSelection) =>
+  a?.projectId === b.projectId && a.taskId === b.taskId
+const groupKey = (tree: TreeRef) => revision(tree.environment, tree.hostId, tree.projectId, tree.id)
+const taskKey = (task: TaskSelection) => revision(task.projectId, task.taskId)
+const marker = (environment: string, id: string, task: TaskSelection) =>
+  revision(environment, id, task.projectId, task.taskId)
+const edgeKey = (key: string, task: TaskSelection) => revision(key, task.projectId, task.taskId)
+const pendingKey = (environment: string, id: string) => revision('pending', environment, id)
+const selection = ({ projectId, taskId }: TaskSelection) => ({ projectId, taskId })
+
+/** Stored IDs match the opaque IDs of workspaceContext. Paths never cross the panel bridge. */
+export function treeIdentity(environment: string, row: Inventory['trees'][number]): TreeRef | null {
+  if (!row.id || !row.projectId || !row.hostId) return null
+  return { environment, hostId: row.hostId, projectId: row.projectId, id: revision(row.id) }
+}
+
+export function sameTree(a: TreeRef, b: TreeRef) {
+  return a.id === b.id && a.projectId === b.projectId && a.hostId === b.hostId && a.environment === b.environment
+}
+
+export function labelTask(data: TreeIndex, task: TaskSelection, label: string) {
+  data.labels[taskKey(task)] = label
+}
+
+/** A partial list, a duplicate ID or a row without an owner never proves absence. */
+export function availability(tree: TreeRef, branch: string, snapshot: Inventory | null) {
+  const rows = snapshot?.trees.filter(row => revision(row.id) === tree.id) ?? []
+  const matches = rows.filter(row => {
+    const identity = treeIdentity(tree.environment, row)
+    return identity && sameTree(identity, tree)
   })
+  const unknown = !snapshot || snapshot.truncated || matches.length > 1 || rows.some(row => !row.hostId || !row.projectId)
+  const status: LinkedTree['status'] = unknown ? 'unknown' : matches.length ? 'available' : 'missing'
+  return { branch: displayBranch(matches.length === 1 && matches[0].branch || branch), status }
+}
+
+function insert(data: TreeIndex, task: TaskSelection, tree: TreeRef | null, environment: string,
+  opaqueId: string, branch: string, legacy: boolean) {
+  const pending = pendingKey(environment, opaqueId)
+  if (tree && data.groups[pending]) {
+    const previous = data.groups[pending]
+    previous.tasks = previous.tasks.filter(t => !sameTask(t, task))
+    if (!previous.tasks.length) delete data.groups[pending]
+  }
+  const key = tree ? groupKey(tree) : pending
+  const group: TreeGroup = data.groups[key] ??= {
+    tree, environment, opaqueId, branch, tasks: [], primary: null, chosen: false,
+  }
+  if (group.tasks.some(t => sameTask(t, task))) return
+  group.tasks.push(selection(task))
+  if (!tree) return
+  if (group.tasks.length === 1) group.primary = selection(task)
+  else if (legacy && !group.chosen) group.primary = null
+  if (!legacy && group.primary) group.chosen = true
+}
+
+/** Explicit additions preserve an existing primary. A legacy conflict needs a separate choice. */
+export function attach(data: TreeIndex, task: TaskSelection, tree: TreeRef, branch: string) {
+  insert(data, task, tree, tree.environment, tree.id, branch, false)
+}
+
+function locate(data: TreeIndex, task: TaskSelection, id: string) {
+  for (const [key, group] of Object.entries(data.groups)) {
+    if (group.tasks.some(t => sameTask(t, task)) && edgeKey(key, task) === id) return { key, group }
+  }
+  throw new Error('Связь не найдена. Обновите список.')
+}
+
+export function promote(data: TreeIndex, task: TaskSelection, id: string) {
+  const { group } = locate(data, task, id)
+  if (!group.tree) throw new Error('Сначала подтвердите рабочее дерево.')
+  group.primary = selection(task)
+  group.chosen = true
+}
+
+/** Validate the successor before changing either the primary or the membership. */
+export function detach(data: TreeIndex, task: TaskSelection, id: string, replacement?: TaskSelection) {
+  const { key, group } = locate(data, task, id)
+  const left = group.tasks.filter(t => !sameTask(t, task))
+  const needsChoice = sameTask(group.primary, task) && left.length > 1
+  const chosen = replacement && left.find(t => sameTask(t, replacement))
+  if (needsChoice && !chosen) throw new Error('Выберите другую основную задачу.')
+  data.removed[marker(group.environment, group.opaqueId, task)] = true
+  if (!left.length) delete data.groups[key]
+  else {
+    group.tasks = left
+    if (group.tree && (needsChoice || left.length === 1)) {
+      group.primary = chosen || left[0]
+      group.chosen = true
+    }
+  }
+}
+
+export function reverseLinks(data: TreeIndex, tree: TreeRef) {
+  const group = data.groups[groupKey(tree)]
+  return { tasks: group?.tasks ?? [], primary: group?.primary ?? null }
+}
+
+export function findLinks(data: TreeIndex, task: TaskSelection): TreeLink[] {
+  return Object.entries(data.groups).flatMap(([key, group]) => {
+    if (!group.tasks.some(t => sameTask(t, task))) return []
+    const primary = sameTask(group.primary, task)
+    return [{
+      id: edgeKey(key, task), environment: group.environment, branch: displayBranch(group.branch),
+      tree: group.tree, primary, unresolved: !group.primary, status: 'unknown' as const,
+      replacements: primary ? group.tasks.filter(t => !sameTask(t, task)).map(t => ({
+        ...t, label: data.labels[taskKey(t)] || t.projectId + ' · ' + t.taskId,
+      })) : [],
+    }]
+  })
+}
+
+/** A 0.3.0 write after rollback can change an existing key without adding a new one. */
+export async function legacyCovered(storage: Storage, data: TreeIndex, source?: string) {
+  const keys = await storage.keys()
+  for (const key of keys) {
+    if (source ? source !== key : !key.startsWith('trees-')) continue
+    if (!data.sources[key]) return false
+    const { records, valid } = await savedTrees(storage, key)
+    if (!valid || revision(records) !== data.sources[key]) return false
+  }
+  return true
+}
+
+/** Intersect hashed keys with the full board. No task or repository lookup per legacy row. */
+export async function migrateBoard(storage: Storage, account: string, projectId: string,
+  tasks: { id: string; key: string }[], data: TreeIndex, read: InventoryReader, signal?: AbortSignal) {
+  const keys = new Set(await storage.keys())
+  const sources = tasks.map(task => ({ task, key: treeKey(account, projectId, task.id) })).filter(row => keys.has(row.key))
+  const inventories = new Map<string, Promise<Inventory | null>>()
+  const known = new Set<string>()
+  for (const group of Object.values(data.groups)) {
+    if (group.tree) for (const t of group.tasks) known.add(marker(group.environment, group.opaqueId, t))
+  }
+  let changed = false
+  let complete = true
+  for (const { key, task } of sources) {
+    signal?.throwIfAborted()
+    const { records, valid } = await savedTrees(storage, key)
+    const fingerprint = revision(records)
+    if (valid && data.sources[key] === fingerprint) continue
+    const target = { projectId, taskId: task.id }
+    let resolved = valid
+    for (const saved of records) {
+      const { environment } = saved
+      const id = revision(saved.id)
+      const source = marker(environment, id, target)
+      if (data.removed[source] || known.has(source)) continue
+      if (!inventories.has(environment)) inventories.set(environment, read(environment).catch(() => null))
+      const catalog = await inventories.get(environment)
+      signal?.throwIfAborted()
+      const matches = catalog?.trees.filter(row => row.id === saved.id)
+      const tree = !catalog?.truncated && matches?.length === 1 ? treeIdentity(environment, matches[0]) : null
+      const pending = pendingKey(environment, id)
+      if (!tree) resolved = false
+      else known.add(source)
+      if (!tree && data.groups[pending]?.tasks.some(t => sameTask(t, target))) continue
+      changed = true
+      insert(data, target, tree, environment, id, saved.branch, true)
+      labelTask(data, target, task.key)
+    }
+    if (resolved) {
+      data.sources[key] = fingerprint
+      changed = true
+    } else {
+      if (data.sources[key]) changed = true
+      delete data.sources[key]
+      complete = false
+    }
+  }
+  return { changed, complete }
 }

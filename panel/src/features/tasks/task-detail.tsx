@@ -63,11 +63,12 @@ export function TaskDetail({
   const [task, setTask] = useState<TaskCard>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const [linkEditing, setLinkEditing] = useState(false);
   const [action, setAction] = useState<"chat" | "worktree">();
   useLayoutEffect(() => {
-    onEditing(!!action);
+    onEditing(!!action || linkEditing);
     return () => onEditing(false);
-  }, [action, onEditing]);
+  }, [action, linkEditing, onEditing]);
   const {
     pendingMessage,
     busy: creatingTree,
@@ -253,6 +254,7 @@ export function TaskDetail({
             taskId={taskId}
             projectId={projectId}
             creatingTree={creatingTree}
+            onLinkEditing={setLinkEditing}
             rows={rows}
             columns={columns}
             onOpen={(id, task) => {

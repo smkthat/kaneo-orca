@@ -34,12 +34,31 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
   const chats = [{ id: "chat", label: "Ведение проекта" }];
   const alternate = { ...project, id: "q", name: "Планирование", slug: "PLAN" };
   const handlers = new Map();
-  const preferences = { mode: "ask", overrides: {}, pin, dismissed: [], revision: "0" };
+  const emit = (name, data) => {
+    for (const listener of handlers.get(name) ?? []) listener(data);
+  };
+  const preferences = { mode: "ask", overrides: {}, pin, dismissed: [], revision: "0", treeLayout: "rows" };
   let epoch = 0;
   let selectionEpoch = 0;
   let manualProjectId = "";
   let match = { kind: "none" };
   let revision = 0;
+  let treeRevision = 0;
+  const edges = [];
+  function linkedWork({ projectId, taskId }) {
+    return structuredClone({
+      trees: edges.filter(row => row.projectId === projectId && row.taskId === taskId)
+        .map(row => row.edge),
+      revision: String(treeRevision),
+      complete: !fixture.treeWarning,
+      warning: fixture.treeWarning,
+      layout: preferences.treeLayout,
+    });
+  }
+  function addTree({ projectId, taskId }, edge) {
+    edges.push({ projectId, taskId, edge });
+    treeRevision++;
+  }
   const fixture = {
     manual: [],
     loaded: [],
@@ -47,14 +66,30 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
     conflict() { revision++; },
     preferences,
     lateEvent() {
-      handlers.get("workflow.changed")?.({ focusEpoch: ++epoch });
+      emit("workflow.changed", { focusEpoch: ++epoch });
     },
     focus(kind) {
       manualProjectId = "";
       selectionEpoch++;
       match = kind === "none" || kind === "ambiguous" ? { kind } : { kind, kaneoId: "q", orcaId: "plan" };
-      handlers.get("workflow.changed")?.({ focusEpoch: ++epoch });
+      emit("workflow.changed", { focusEpoch: ++epoch });
     },
+    treeWrites: [],
+    treeReads: 0,
+    choices: [],
+    changeLinks(rows, warning = "") {
+      edges.length = 0;
+      fixture.treeWarning = warning;
+      treeRevision++;
+      for (const edge of rows) addTree({ projectId: "p", taskId: "t1" }, edge);
+      emit("treeLinks.changed");
+    },
+    changeLayout(layout) {
+      preferences.treeLayout = layout;
+      preferences.revision = String(Number(preferences.revision) + 1);
+      emit("workflow.changed", { focusEpoch: epoch });
+    },
+    treeConflict() { treeRevision++; },
     sent: [],
     trees: [],
     copied: "",
@@ -74,7 +109,12 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
   window.orca = {
     storage: { get: async () => theme, onDidChange: subscribe },
     plugin: {
-      on(name, fn) { handlers.set(name, fn); return { dispose() { handlers.delete(name); } }; },
+      on(name, fn) {
+        const listeners = handlers.get(name) ?? new Set();
+        handlers.set(name, listeners);
+        listeners.add(fn);
+        return { dispose() { listeners.delete(fn); } };
+      },
       async request(name, input, options) {
         switch (name) {
           case "state":
@@ -90,6 +130,7 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
           case "updateWorkflow": {
             if (input.revision !== preferences.revision) throw new Error("Conflict");
             const change = input.change;
+            if (change.kind === "treeLayout") preferences.treeLayout = change.layout;
             if (change.kind === "pin") preferences.pin = change.projectId;
             if (change.kind === "mode") preferences.mode = change.mode;
             if (change.kind === "override") {
@@ -98,7 +139,7 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
             }
             if (change.kind === "reset") preferences.dismissed = [];
             preferences.revision = String(Number(preferences.revision) + 1);
-            handlers.get("workflow.changed")?.({ focusEpoch: epoch });
+            emit("workflow.changed", { focusEpoch: epoch });
             return structuredClone(preferences);
           }
           case "workspaceContext":
@@ -141,17 +182,39 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
               id: "ref", key: "PLAN-2", projectId: "q", kind: "related", taskId: "t2", title: "Задача другого проекта",
               completed: false, assigned: false, assignee: "", status: "todo",
             }] : [] };
-          case "linkedTrees":
-            return {
-              trees: fixture.trees
-                .filter((tree) => tree.taskId === input.taskId)
-                .map(() => ({
-                  id: "tree",
-                  environment: "local",
-                  branch: "actual/app-1",
-                  status: "available",
-                })),
-            };
+          case "linkedWork":
+            fixture.treeReads++;
+            return linkedWork(input);
+          case "treeChoices":
+            return structuredClone({ choices: fixture.choices });
+          case "linkExistingTree":
+          case "setPrimaryTask":
+          case "unlinkTaskTree": {
+            fixture.treeWrites.push(structuredClone({ name, input }));
+            if (input.revision !== String(treeRevision)) throw new Error("Связи изменились.");
+            if (name === "linkExistingTree") {
+              const choice = fixture.choices.find(({ tree }) =>
+                ["environment", "hostId", "projectId", "id"].every(key => tree[key] === input.tree[key]));
+              if (!choice) throw new Error("Дерево недоступно.");
+              addTree(input, {
+                id: "added", environment: choice.tree.environment, tree: choice.tree,
+                branch: choice.branch, primary: true, unresolved: false, status: "available", replacements: [],
+              });
+            } else {
+              const index = edges.findIndex(row => row.projectId === input.projectId &&
+                row.taskId === input.taskId && row.edge.id === input.edgeId);
+              if (index < 0) throw new Error("Связь недоступна.");
+              if (name === "unlinkTaskTree") {
+                edges.splice(index, 1);
+              } else {
+                edges[index].edge.primary = true;
+                edges[index].edge.unresolved = false;
+              }
+              treeRevision++;
+            }
+            emit("treeLinks.changed");
+            return linkedWork(input);
+          }
           case "projectLinks":
             return { links: link ? [link] : [], revision: String(revision) };
           case "orcaProjects":
@@ -191,6 +254,12 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
               });
             }
             fixture.trees.push(input);
+            addTree(input, {
+              id: "created", environment: "local", branch: "actual/app-1", status: "available",
+              tree: { id: "tree", environment: "local", hostId: "local", projectId: input.orcaProjectId },
+              primary: true, unresolved: false, replacements: [],
+            });
+            emit("treeLinks.changed");
             return {
               worktreeId: "tree",
               branch: "actual/app-1",

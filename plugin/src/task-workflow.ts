@@ -92,7 +92,7 @@ export function registerTaskWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     if (change?.kind === 'override' || (change?.kind === 'pin' && change.projectId !== '')) {
       await verifyProject(config, change.projectId)
     }
-    if (!['mode', 'override', 'pin', 'reset'].includes(change?.kind)) throw new Error('Неизвестная настройка.')
+    if (!['mode', 'override', 'pin', 'reset', 'treeLayout'].includes(change?.kind)) throw new Error('Неизвестная настройка.')
     const next = await savePreference(orca.storage, account(config), config.connectionId, current, change)
     notify()
     return next

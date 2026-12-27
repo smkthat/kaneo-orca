@@ -147,7 +147,11 @@ export function knownWorktrees(response: CliResponse) {
   const result = response.result
   if (!response.ok || !Array.isArray(result?.worktrees)) throw new Error('Не удалось получить рабочие деревья Orca.')
   const trees = rows(response, 'worktrees').filter(row => str(row.id))
-    .map(row => ({ id: str(row.id), branch: str(row.branch) }))
+    .map(row => ({
+      id: str(row.id), branch: str(row.branch),
+      ...(str(row.hostId) && { hostId: str(row.hostId) }),
+      ...(str(row.projectId) && { projectId: str(row.projectId) }),
+    }))
   const scope = result.hostScope as { omittedHostIds?: unknown[] } | undefined
   const truncated = result.truncated === true || (result.worktrees.length >= 1000 && result.truncated !== false) || result.worktrees.length > trees.length ||
     (typeof result.totalCount === 'number' && result.totalCount > trees.length) ||

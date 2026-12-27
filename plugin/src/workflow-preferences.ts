@@ -18,7 +18,7 @@ function isMode(value: unknown): value is FollowMode {
 /** Refuse malformed settings instead of silently turning on automatic navigation. */
 export async function preferences(storage: OrcaWorkerApi['storage'], account: string, connection: string): Promise<WorkflowPreferences> {
   const value = await storage.get('workflow-v1-' + account)
-  if (value === null) return { mode: 'ask', overrides: {}, pin: '', dismissed: [], revision: revision(connection) }
+  if (value === null) return { mode: 'ask', treeLayout: 'rows', overrides: {}, pin: '', dismissed: [], revision: revision(connection) }
   const saved = value as WorkflowPreferences
   if (!isMode(saved.mode) || typeof saved.pin !== 'string' || typeof saved.revision !== 'string' ||
       !saved.overrides || typeof saved.overrides !== 'object' || Array.isArray(saved.overrides) ||
@@ -26,7 +26,7 @@ export async function preferences(storage: OrcaWorkerApi['storage'], account: st
       !saved.dismissed.every(pair => typeof pair?.kaneoId === 'string' && typeof pair?.orcaId === 'string')) {
     throw new Error('Не удалось прочитать настройки переключения.')
   }
-  return { ...saved, revision: revision(connection, saved.revision) }
+  return { ...saved, treeLayout: saved.treeLayout === 'chips' ? 'chips' : 'rows', revision: revision(connection, saved.revision) }
 }
 
 /** Update only the selected preference. The worker serializes all changes. */
@@ -36,6 +36,10 @@ export async function savePreference(
 ): Promise<WorkflowPreferences> {
   const next = { ...current, revision: randomUUID() }
   switch (change?.kind) {
+    case 'treeLayout':
+      if (change.layout !== 'rows' && change.layout !== 'chips') throw new Error('Неизвестный вид списка.')
+      next.treeLayout = change.layout
+      break
     case 'mode':
       if (!isMode(change.mode)) throw new Error('Неизвестный режим.')
       next.mode = change.mode

@@ -494,6 +494,31 @@ async function checkWorkflowSettings(browser, pin) {
   await page.close();
 }
 
+/** A follow event can only leave the card once the link picker is dismissed. */
+async function checkLinkNavigation(browser) {
+  const page = await browser.newPage({ viewport: { width: 1180, height: 900 } });
+  page.setDefaultTimeout(5000);
+  await page.route("**/*", servePanel);
+  await page.addInitScript(installOrca, { workspace: true });
+  await page.goto(origin);
+  await openTask(page, "Проверить сборку");
+  await button(page, "Привязать дерево").click();
+  const reads = await page.evaluate(() => {
+    window.fixture.preferences.mode = "follow";
+    const count = window.fixture.snapshots;
+    window.fixture.focus("confirmed");
+    return count;
+  });
+  const project = page.locator(".task-pane").getByRole("combobox", { name: "Проект", exact: true });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.evaluate(() => window.fixture.snapshots), reads);
+  await project.getByText("Сервис").waitFor();
+  await button(page, "Отмена").click();
+  await project.getByText("Планирование").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.fixture.treeWrites), []);
+  await page.close();
+}
+
 /** A hidden draft with an unknown receipt still owns the board until the user checks it. */
 async function checkUnconfirmedNavigation(browser) {
   const page = await browser.newPage({ viewport: { width: 390, height: 860 } });
@@ -562,8 +587,168 @@ async function checkBranchTemplates(browser) {
   }
 }
 
+/** Exercise explicit tree selection, stale revisions and atomic primary replacement. */
+async function checkTreeLinks(browser, width) {
+  const page = await browser.newPage({ viewport: { width, height: 900 }, reducedMotion: "reduce" });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.setDefaultTimeout(5000);
+  await page.route("**/*", servePanel);
+  await page.addInitScript(installOrca, { theme: width === 320 ? "light" : "dark" });
+  await page.goto(origin);
+  await openTask(page, "Проверить сборку");
+  const section = page.getByRole("region", { name: "Рабочие деревья" });
+  const add = button(section, "Привязать дерево");
+  const items = section.getByRole("listitem");
+  const writes = () => page.evaluate(() => window.fixture.treeWrites);
+  const pick = async (label, value) => {
+    await page.getByRole("combobox", { name: label, exact: true }).click();
+    await page.getByRole("option", { name: value, exact: true }).click();
+    await page.getByRole("listbox").waitFor({ state: "hidden" });
+  };
+  await section.getByText("Нет связанных деревьев.").waitFor();
+  const tree = { environment: "local", hostId: "local", projectId: "repo", id: "tree" };
+  const candidates = [
+    { tree: { ...tree, id: "another" }, label: "Первое дерево", branch: "task/app-1", suggested: true },
+    { tree, label: "Второе дерево", branch: "task/app-1", suggested: false },
+  ];
+  await page.evaluate(choices => {
+    window.fixture.choices = choices;
+    window.fixture.changeLinks([], "Проверены не все связи.");
+  }, candidates);
+  await section.getByText("Проверены не все связи.").waitFor();
+  assert.equal(await section.getByText("Нет связанных деревьев.").count(), 0);
+  await page.evaluate(() => window.fixture.changeLinks([]));
+  await section.getByText("Нет связанных деревьев.").waitFor();
+  await add.press("Enter");
+  const attach = button(section, "Привязать");
+  await attach.waitFor();
+  assert.equal(await attach.isDisabled(), true);
+  await section.getByRole("combobox", { name: "Рабочее дерево" }).click();
+  await page.getByRole("option", { name: /Первое дерево.*Номер задачи в ветке/ }).waitFor();
+  await page.getByRole("option", { name: /Второе дерево/ }).click();
+  await button(section, "Отмена").click();
+  assert.deepEqual(await writes(), []);
+  await add.click();
+  await section.getByRole("combobox", { name: "Рабочее дерево" }).click();
+  await page.getByRole("option", { name: /Второе дерево/ }).click();
+  await attach.click();
+  await items.getByText("task/app-1", { exact: true }).waitFor();
+  assert.deepEqual(await writes(), [{
+    name: "linkExistingTree", input: { projectId: "p", taskId: "t1", tree, revision: "2" },
+  }]);
+
+  const replacements = [
+    { projectId: "p", taskId: "t2", label: "APP-2" },
+    { projectId: "q", taskId: "t2", label: "PLAN-2" },
+  ];
+  const edges = Array.from({ length: 11 }, (_, i) => ({
+    id: "edge-" + i, environment: "local", tree: { ...tree, id: "tree-" + i },
+    branch: "topic/" + i, primary: i !== 1, unresolved: false, status: "available",
+    replacements: i === 0 ? replacements : [],
+  }));
+  Object.assign(edges[2], {
+    tree: null, environment: "SSH", status: "unknown", unresolved: true, primary: false,
+  });
+  Object.assign(edges[4], {
+    branch: edges[1].branch, tree: { ...edges[1].tree, hostId: "remote-host" },
+  });
+  Object.assign(edges[3], { status: "missing", branch: "gone/" + "x".repeat(90) });
+  await page.evaluate(rows => window.fixture.changeLinks(rows), edges);
+  const expand = button(section, "Показать все");
+  await expand.waitFor();
+  assert.equal(await items.count(), 3);
+  await items.nth(0).getByText("Основная", { exact: true }).waitFor();
+  await items.nth(1).getByText("Дополнительная", { exact: true }).waitFor();
+  await items.nth(2).getByText(/Статус неизвестен/).waitFor();
+  await items.nth(2).getByText("Роль не определена").waitFor();
+  assert.equal(await items.nth(2).getByRole("button", { name: /Назначить основной/ }).count(), 0);
+  await expand.click();
+  await items.nth(10).getByText("topic/10").waitFor();
+  await items.nth(3).getByText(/Нет в списке Orca/).waitFor();
+  await items.nth(4).getByText(/remote-host/).waitFor();
+  assert.ok(await section.evaluate(node => node.scrollWidth <= node.clientWidth));
+  const detach = button(section, "Подтвердить отвязку");
+  const remove = (index) => items.nth(index).getByRole("button", { name: /^Отвязать/ }).click();
+  await remove(0);
+  assert.equal(await detach.isDisabled(), true);
+  await pick("Новая основная задача", "PLAN-2");
+  await button(section, "Отмена").click();
+  assert.equal((await writes()).length, 1);
+  assert.equal(await items.count(), 11);
+  await remove(0);
+  assert.equal(await detach.isDisabled(), true);
+  await pick("Новая основная задача", "PLAN-2");
+  await detach.click();
+  await section.getByText("topic/0", { exact: true }).waitFor({ state: "hidden" });
+  const removal = (await writes())[1];
+  assert.equal(removal.name, "unlinkTaskTree");
+  assert.equal(removal.input.edgeId, "edge-0");
+  assert.deepEqual(removal.input.replacement, { projectId: "q", taskId: "t2" });
+  const promote = items.first().getByRole("button", { name: /^Назначить основной/ });
+  const reads = await page.evaluate(() => {
+    window.fixture.treeConflict();
+    return window.fixture.treeReads;
+  });
+  await promote.click();
+  await page.waitForFunction(count => window.fixture.treeReads > count, reads);
+  await items.first().getByText("Дополнительная", { exact: true }).waitFor();
+  assert.equal((await writes()).length, 3);
+  await promote.click();
+  await items.first().getByText("Основная", { exact: true }).waitFor();
+  const [, , stale, fresh] = await writes();
+  assert.equal(fresh.name, "setPrimaryTask");
+  assert.equal(fresh.input.edgeId, "edge-1");
+  assert.notEqual(fresh.input.revision, stale.input.revision);
+  await remove(2);
+  await detach.click();
+  await section.getByText(edges[3].branch).waitFor({ state: "hidden" });
+  assert.equal((await writes())[4].input.edgeId, "edge-3");
+
+  if (width <= 740) await button(page, "К списку задач").click();
+  await button(page, "Настройки").click();
+  await page.getByRole("tab", { name: "Привязки проектов" }).click();
+  const layout = page.getByRole("combobox", { name: "Отображение рабочих деревьев" });
+  await layout.getByText("Строки").waitFor();
+  await page.evaluate(() => window.fixture.changeLayout("chips"));
+  await layout.getByText("Чипы").waitFor();
+  await pick("Отображение рабочих деревьев", "Строки");
+  await page.waitForFunction(() => window.fixture.preferences.treeLayout === "rows");
+  await pick("Отображение рабочих деревьев", "Чипы");
+  await page.waitForFunction(() => window.fixture.preferences.treeLayout === "chips");
+  await button(page, "К задачам").click();
+  if (width <= 740) await openTask(page, "Проверить сборку");
+  await section.locator('[data-layout="chips"]').waitFor();
+  await items.first().getByText("Основная", { exact: true }).waitFor();
+  await remove(0);
+  await button(section, "Отмена").click();
+  assert.ok(await section.evaluate(node => node.scrollWidth <= node.clientWidth));
+  assert.equal((await writes()).length, 5);
+  const single = { ...edges[0], branch: "one-successor", replacements: replacements.slice(0, 1) };
+  await page.evaluate(row => window.fixture.changeLinks([row]), single);
+  await section.getByText("one-successor").waitFor();
+  await remove(0);
+  await section.getByText("Основной станет задача APP-2.").waitFor();
+  assert.equal(await section.getByRole("combobox").count(), 0);
+  await detach.press("Escape");
+  await detach.waitFor({ state: "hidden" });
+  assert.equal((await writes()).length, 5);
+  await remove(0);
+  await detach.click();
+  await section.getByText("Нет связанных деревьев.").waitFor();
+  assert.deepEqual((await writes()).slice(5).map(({ name, input }) =>
+    [name, input.edgeId, input.replacement]), [["unlinkTaskTree", "edge-0", undefined]]);
+  assert.deepEqual(await page.evaluate(() => [
+    window.fixture.trees, window.fixture.sent, window.fixture.manual, window.fixture.unexpected,
+  ]), [[], [], [], []]);
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
+  await checkLinkNavigation(browser);
+  for (const width of [320, 1180]) await checkTreeLinks(browser, width);
   await checkUnconfirmedNavigation(browser);
   await checkBranchTemplates(browser);
   for (const pin of ["q", "unavailable"]) await checkWorkflowSettings(browser, pin);
