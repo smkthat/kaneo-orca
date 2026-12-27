@@ -5,6 +5,7 @@ import type { TaskRow } from './protocol.ts'
 import * as hostCli from './chat.ts'
 import { revision } from './workflow-preferences.ts'
 import { treeKey } from './tree-links.ts'
+import { OutcomeUnknown } from './orca-receipts.ts'
 import { registerHandlers } from './worker.ts'
 
 const config = { apiUrl: 'https://api.invalid', webUrl: 'https://demo.invalid', apiKey: 'fixture-key' }
@@ -13,8 +14,8 @@ const context = {
   ...selection, orcaProjectId: 'repo', expectedKey: 'APP-1', excerpt: '',
   expectedUrl: config.webUrl + '/dashboard/workspace/w/project/p/task/t',
 }
-const chat = { ...context, instruction: 'Проверь', chatId: 'chat' }
-const tree: PluginRequestInput<'createWorktree'> = {
+const chatInput = { ...context, instruction: 'Проверь', chatId: 'chat' }
+const treeInput: Omit<PluginRequestInput<'createWorktree'>, 'connectionId'> = {
   ...context, environment: 'local', setupId: 'ready', name: 'Задача', branch: 'task/app-1', base: '',
   parent: '', note: '', setup: 'skip', source: '', agent: '', surface: '', model: '', effort: '',
   prompt: '', includeTask: false, activate: true,
@@ -226,8 +227,8 @@ async function fixture(options: Parameters<typeof mockHost>[0] = {}) {
   const sent: string[] = []
   const created: hostCli.CreateWorktreeOptions[] = []
   const state = {
-    userId: 'demo', taskNumber: 1, projectId: 'repo', availability: 'present', failCreation: false,
-    beforeSend: async () => {}, beforeReceipt: () => {}, denied: '',
+    userId: 'demo', slug: 'APP', taskNumber: 1, projectId: 'repo', availability: 'present', failCreation: false,
+    beforeSend: async () => {}, beforeReceipt: () => {}, denied: '', hostId: 'local', failIndex: false,
   }
   const cli: typeof hostCli = {
     ...hostCli,
@@ -240,7 +241,7 @@ async function fixture(options: Parameters<typeof mockHost>[0] = {}) {
       return { accepted: true, requestId: 'request', queued: false }
     },
     listWorktreeOptions: async () => ({
-      targets: [{ ...target, projectId: state.projectId }], parents: [], agents: [],
+      targets: [{ ...target, projectId: state.projectId, hostId: state.hostId }], parents: [], agents: [],
     }),
     createOrcaWorktree: async options => {
       created.push(options)
@@ -261,7 +262,12 @@ async function fixture(options: Parameters<typeof mockHost>[0] = {}) {
       return { trees: [{ id, hostId: 'local', projectId: 'repo', branch: 'actual-branch' }], truncated: state.availability === 'truncated' }
     },
   }
-  const worker = await mountWorker({ default: orca => registerHandlers(orca, cli) }, { host })
+  const worker = await mountWorker({ default: orca => registerHandlers({
+    ...orca, storage: { ...orca.storage, async set(key, value) {
+      if (state.failIndex && key.startsWith('links-v1-')) throw new Error('full')
+      return orca.storage.set(key, value)
+    } },
+  }, cli) }, { host })
   const original = globalThis.fetch
   const routes: string[] = []
   globalThis.fetch = async (url, init) => {
@@ -270,7 +276,7 @@ async function fixture(options: Parameters<typeof mockHost>[0] = {}) {
     routes.push(path)
     if (path === '/api/auth/get-session') return Response.json({ user: { id: state.userId, name: 'Демо' } })
     if (path === '/api/auth/organization/list') return Response.json([{ id: 'w', name: 'Workspace' }])
-    if (path === '/api/project') return Response.json([{ id: 'p', workspaceId: 'w', name: 'Project', slug: 'APP' }])
+    if (path === '/api/project') return Response.json([{ id: 'p', workspaceId: 'w', name: 'Project', slug: state.slug }])
     if (path === '/api/task/tasks/p') return Response.json({
       data: { id: 'p', columns: [{ id: 'todo', slug: 'todo', name: 'Todo', position: 0, icon: null,
         isFinal: false, tasks: [boardTask] }], archivedTasks: [], plannedTasks: [] },
@@ -290,10 +296,42 @@ async function fixture(options: Parameters<typeof mockHost>[0] = {}) {
   } }
 }
 
+test('rejects stale and missing form identities before any task read or CLI effect', async () => {
+  const { worker, sent, created, state, routes, close } = await fixture()
+  try {
+    const first = await worker.request('connect', config)
+    state.userId = 'other'
+    await worker.request('connect', config)
+    routes.length = 0
+    for (const connectionId of [first.connectionId, '']) {
+      await assert.rejects(worker.request('sendChat', { ...chatInput, connectionId }), /Подключение/)
+      await assert.rejects(worker.request('createWorktree', { ...treeInput, connectionId }), /Подключение/)
+    }
+    // Older panels can post requests that lack the identity field entirely.
+    await assert.rejects(worker.request('sendChat', chatInput as PluginRequestInput<'sendChat'>), /Подключение/)
+    await assert.rejects(worker.request('createWorktree', treeInput as PluginRequestInput<'createWorktree'>), /Подключение/)
+    assert.deepEqual([routes, sent, created], [[], [], []])
+    assert.deepEqual((await worker.request('linkedWork', selection)).trees, [])
+  } finally { await close() }
+})
+
+test('a project key change invalidates both previews without a panel refresh', async () => {
+  const { worker, sent, created, state, close } = await fixture()
+  try {
+    const { connectionId } = await worker.request('connect', config)
+    await worker.request('projects')
+    state.slug = 'NEW'
+    await assert.rejects(worker.request('sendChat', { ...chatInput, connectionId }), /Номер/)
+    await assert.rejects(worker.request('createWorktree', { ...treeInput, connectionId }), /Номер/)
+    assert.deepEqual([sent, created], [[], []])
+  } finally { await close() }
+})
+
 test('отправляет только подтверждённый текст и необязательную цитату даже при длинном описании', async () => {
   const { worker, sent, state, routes, close } = await fixture()
   try {
-    await worker.request('connect', config)
+    const { connectionId } = await worker.request('connect', config)
+    const chat = { ...chatInput, connectionId }
     await worker.request('sendChat', chat)
     await worker.request('sendChat', { ...chat, excerpt: 'Фрагмент\nиз карточки' })
     assert.deepEqual(sent, [expected + '\n\nПроверь', expected + '\n\nФрагмент описания\n> Фрагмент\n> из карточки\n\nПроверь'])
@@ -316,7 +354,8 @@ test('одно нажатие в другом экземпляре формы н
   const started = new Promise<void>(resolve => { start = resolve })
   const pending = new Promise<void>(resolve => { release = resolve })
   try {
-    await worker.request('connect', config)
+    const { connectionId } = await worker.request('connect', config)
+    const chat = { ...chatInput, connectionId }
     state.beforeSend = () => { start(); return pending }
     const first = worker.request('sendChat', chat)
     await started
@@ -347,7 +386,8 @@ test('привязывает только подтверждённое дере�
   const { worker, host, created, state, close } = await fixture()
   const list = async () => (await worker.request('linkedWork', selection)).trees
   try {
-    await worker.request('connect', config)
+    const { connectionId } = await worker.request('connect', config)
+    const tree = { ...treeInput, connectionId }
     state.projectId = 'other'
     await assert.rejects(worker.request('createWorktree', tree), /Проект недоступен/)
     assert.equal(created.length, 0)
@@ -452,18 +492,35 @@ test('imports before board filtering without extra task reads and exposes incomp
 test('checks durable storage before starting a worktree', async () => {
   const { worker, created, close } = await fixture({ results: { 'storage.set': () => { throw new Error('full') } } })
   try {
-    await worker.request('connect', config)
-    await assert.rejects(worker.request('createWorktree', tree), /Создание не запускалось/)
+    const { connectionId } = await worker.request('connect', config)
+    await assert.rejects(worker.request('createWorktree', { ...treeInput, connectionId }), /Создание не запускалось/)
     assert.equal(created.length, 0)
+  } finally { await close() }
+})
+
+test('concurrent imports of the same board preserve complete coverage immediately', async () => {
+  const key = treeKey(revision(config.apiUrl + '/api', 'demo'), 'p', 't')
+  const { worker, close } = await fixture({
+    storage: { [key]: [{ id: 'tree1', environment: 'local', branch: 'demo' }] },
+  })
+  try {
+    await worker.request('connect', config)
+    const load = () => worker.request('tasks', { projectId: 'p' })
+    await Promise.all([load(), load()])
+    const { trees, complete } = await worker.request('linkedWork', selection)
+    assert.equal(trees.length, 1)
+    assert.equal(complete, true)
+    assert.ok(trees[0].tree)
+    assert.equal((await worker.request('linkedTasks', { tree: trees[0].tree })).complete, true)
   } finally { await close() }
 })
 
 test('a failed index write after creation survives restart until manual recovery of that task', async () => {
   const first = await fixture()
   try {
-    await first.worker.request('connect', config)
+    const { connectionId } = await first.worker.request('connect', config)
     first.state.beforeReceipt = () => first.host.respond('storage.set', () => { throw new Error('full') })
-    const result = await first.worker.request('createWorktree', tree)
+    const result = await first.worker.request('createWorktree', { ...treeInput, connectionId })
     assert.ok('worktreeId' in result && result.message.includes('Не удалось сохранить связь'))
     assert.equal(first.created.length, 1)
     assert.equal((await first.worker.request('linkedWork', selection)).complete, false)
@@ -488,6 +545,65 @@ test('a failed index write after creation survives restart until manual recovery
     assert.equal((await worker.request('linkedWork', selection)).complete, true)
     assert.equal((await worker.request('linkedTasks', { tree: ref })).complete, true)
     assert.equal(created.length, 0)
+  } finally { await close() }
+})
+
+test('an uncertain creation blocks a second attempt after restart until explicitly checked', async () => {
+  const first = await fixture()
+  try {
+    const { connectionId } = await first.worker.request('connect', config)
+    first.state.beforeReceipt = () => { throw new OutcomeUnknown('Unconfirmed') }
+    const result = await first.worker.request('createWorktree', { ...treeInput, connectionId })
+    assert.ok('unconfirmed' in result)
+    assert.ok(first.worker.posts.some(post => post.event === 'treeLinks.changed'))
+    assert.equal(first.created.length, 1)
+  } finally { await first.close() }
+  const { worker, close, created } = await fixture({ storage: first.host.data().storage as Record<string, JsonValue> })
+  try {
+    const { connectionId } = await worker.request('connect', config)
+    await assert.rejects(worker.request('createWorktree', { ...treeInput, connectionId }), /проверьте/i)
+    assert.equal(created.length, 0)
+    const pending = await worker.request('linkedWork', selection)
+    assert.ok(pending.pendingCheckId)
+    await worker.request('confirmTreeCheck', {
+      ...selection, revision: pending.revision, checkId: pending.pendingCheckId,
+    })
+    assert.equal(created.length, 0)
+    await worker.request('createWorktree', { ...treeInput, connectionId })
+    assert.equal(created.length, 1)
+  } finally { await close() }
+})
+
+test('a known unreachable receipt can be acknowledged once without creating or linking another tree', async () => {
+  const first = await fixture()
+  try {
+    const { connectionId } = await first.worker.request('connect', config)
+    first.state.hostId = 'ssh:peer'
+    first.state.failIndex = true
+    const result = await first.worker.request('createWorktree', { ...treeInput, connectionId })
+    assert.ok('worktreeId' in result && result.message.includes('Не удалось сохранить связь'))
+    assert.equal(first.created.length, 1)
+  } finally { await first.close() }
+  const storage = first.host.data().storage as Record<string, JsonValue>
+  const key = Object.keys(storage).find(row => row.startsWith('pending-link-'))
+  assert.ok(key)
+  assert.deepEqual(storage[key], {
+    task: revision('p', 't'), target: revision('local', 'ssh:peer', 'repo'), tree: revision('tree1'),
+  })
+  const { worker, close, created, host } = await fixture({ storage })
+  try {
+    await worker.request('connect', config)
+    const pending = await worker.request('linkedWork', selection)
+    assert.ok(!pending.complete && pending.pendingCheckId)
+    assert.ok(pending.warning?.includes('Связь с созданным деревом не сохранена'))
+    const input = { ...selection, revision: pending.revision, checkId: pending.pendingCheckId }
+    await assert.rejects(worker.request('confirmTreeCheck', { ...input, taskId: 'other' }))
+    await assert.rejects(worker.request('confirmTreeCheck', { ...input, checkId: 'other' }))
+    assert.ok(host.data().storage[key])
+    const result = await worker.request('confirmTreeCheck', input)
+    assert.ok(result.complete)
+    assert.deepEqual([result.trees, created], [[], []])
+    await assert.rejects(worker.request('confirmTreeCheck', input))
   } finally { await close() }
 })
 

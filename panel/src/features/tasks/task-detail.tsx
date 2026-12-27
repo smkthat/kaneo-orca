@@ -34,6 +34,7 @@ const dueDateFormatter = new Intl.DateTimeFormat("ru", {
 });
 
 export function TaskDetail({
+  connectionId,
   draftScope,
   taskId,
   projectId,
@@ -52,6 +53,7 @@ export function TaskDetail({
   openingLinkedTask = false,
   onBack,
 }: {
+  connectionId: string;
   draftScope: string;
   taskId: string;
   projectId: string;
@@ -287,10 +289,10 @@ export function TaskDetail({
                 {action ? (
                   <div ref={formArea} tabIndex={-1} className="min-w-0 outline-none">
                     {action === "chat" ? (
-                      <ChatForm {...{ draftScope, projectId, task, catalog }} onClose={close} />
+                      <ChatForm {...{ connectionId, draftScope, projectId, task, catalog }} onClose={close} />
                     ) : (
                       <WorktreeForm
-                        {...{ draftScope, projectId, task, catalog }}
+                        {...{ connectionId, draftScope, projectId, task, catalog }}
                         onClose={close}
                       />
                     )}

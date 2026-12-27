@@ -134,6 +134,7 @@ async function checkChat(page) {
   assert.deepEqual(await page.evaluate(() => window.fixture.sent), [
     {
       input: {
+        connectionId: "a",
         projectId: "p",
         taskId: "t1",
         orcaProjectId: "repo",
@@ -221,6 +222,7 @@ async function checkWorktree(page) {
   }
   const trees = await page.evaluate(() => window.fixture.trees);
   assert.equal(trees.length, 1);
+  assert.equal(trees[0].connectionId, "a");
   assert.equal(trees[0].branch, copied);
   assert.equal(trees[0].orcaProjectId, "repo");
   assert.equal(trees[0].includeTask, true);

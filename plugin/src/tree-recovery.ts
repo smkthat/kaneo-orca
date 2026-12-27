@@ -44,7 +44,8 @@ export function creationJournal(storage: Storage) {
       if (task && value.task !== taskId(task)) continue
       if (tree && value.target !== targetId(tree)) continue
       if (tree && value.tree !== tree.id && (exact || value.tree !== unknown)) continue
-      return { key, checkId: !active.has(key) && value.tree === unknown ? revision(key) : undefined }
+      // Even a known tree can be remote or gone. Allow explicit review of just this completed attempt.
+      return { key, unknown: value.tree === unknown, checkId: active.has(key) ? undefined : revision(key, value.tree) }
     }
   }
 
@@ -53,7 +54,7 @@ export function creationJournal(storage: Storage) {
     if (receipt) await storage.delete(receipt.key)
   }
 
-  /** Only a separate, explicit acknowledgement can dismiss an unknown creation result. */
+  /** Only an explicit acknowledgement of the current receipt may dismiss an unresolved creation. */
   async function confirm(account: string, task: TaskSelection, checkId: string) {
     const receipt = await matching(account, task)
     if (!receipt?.checkId || checkId !== receipt.checkId) throw new Error('Проверка устарела. Обновите список.')

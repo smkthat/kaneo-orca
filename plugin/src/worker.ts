@@ -124,9 +124,39 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli,
     return saved
   }))
 
-  async function verifyTask(config: Connection, input: MessageContext & { projectId: string; taskId: string }) {
-    const project = await findProject(config, requiredText(input?.projectId, 'Проект Kaneo'))
-    const task = await getTaskSummary(config, project.id, requiredText(input?.taskId, 'Задача'))
+  /** A form belongs to the connection that rendered it, even when two accounts share a task URL. */
+  async function formConnection(input: MessageContext) {
+    const config = await requireConnection()
+    if (!input?.connectionId || input.connectionId !== scope(config)) {
+      throw new Error('Подключение изменилось. Откройте карточку ещё раз.')
+    }
+    return config
+  }
+
+  /** Fresh task reads invalidate a stale status item only in the same connection lifetime. */
+  async function summary(config: Connection, project: Project, taskId: string, signal: AbortSignal) {
+    const task = await getTaskSummary(config, project.id, taskId, signal).catch(error => {
+      if (!signal.aborted) active?.unavailable(project.id, taskId)
+      throw error
+    })
+    signal.throwIfAborted()
+    active?.checkTask(project.id, task.id, taskKey(task, project))
+    return task
+  }
+
+  /** Recheck both the project slug and task number before delivering the preview. */
+  async function verifyTask(config: Connection, input: MessageContext & { projectId: string; taskId: string }, signal: AbortSignal) {
+    const projectId = requiredText(input?.projectId, 'Проект Kaneo')
+    const fresh = await projects(config, true, undefined, signal).catch(error => {
+      if (!signal.aborted) active?.unavailable()
+      throw error
+    })
+    signal.throwIfAborted()
+    active?.checkProjects(fresh)
+    const matches = fresh.filter(row => row.id === projectId)
+    if (matches.length !== 1) throw new Error('Проект недоступен. Обновите список проектов.')
+    const project = matches[0]
+    const task = await summary(config, project, requiredText(input?.taskId, 'Задача'), signal)
     const key = taskKey(task, project)
     const url = taskWebUrl(config.webUrl, project.workspaceId, project.id, task.id)
     if (input.expectedKey !== key || input.expectedUrl !== url) {
@@ -156,7 +186,7 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli,
   const pendingWorktrees = new Set<string>()
   const pendingChats = new Set<string>()
   const treeWorkflow = registerTreeWorkflow<Connection>(orca, cli, {
-    pages: boardPages.linkedWork,
+    pages: boardPages.linkedWork, summary,
     changed, connection: requireConnection, account: accountScope, serialize: change, projects, signal: taskReader.readSignal,
   })
 
@@ -178,9 +208,10 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli,
   orca.panels.handle('worktreeEnvironments', async () => ({ environments: await listWorktreeEnvironments() }))
   orca.panels.handle('worktreeOptions', async input =>
     listWorktreeOptions(await checkEnvironment(requiredText(input?.environment, 'Окружение'))))
-  orca.panels.handle('createWorktree', async (input, { signal }) => {
+  orca.panels.handle('createWorktree', async (input, request) => {
+    const signal = taskReader.readSignal(request.signal)
     const started = Date.now()
-    const config = await requireConnection()
+    const config = await formConnection(input)
     const bounded = (value: unknown, limit: number, label: string, prose = false) => {
       const text = typeof value === 'string' ? value.trim() : ''
       if (text.length > limit || (!prose && text.startsWith('-')) || text.includes('\0')) throw new Error('Проверьте поле «' + label + '».')
@@ -209,7 +240,7 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli,
     pendingWorktrees.add(key)
     let receipt: Awaited<ReturnType<typeof treeWorkflow.reserve>> | undefined
     try {
-      const [options, task] = await Promise.all([listWorktreeOptions(environment), verifyTask(config, input)])
+      const [options, task] = await Promise.all([listWorktreeOptions(environment), verifyTask(config, input, signal)])
       const target = options.targets.find(row => row.id === setupId)
       if (!target || target.projectId !== input.orcaProjectId) {
         throw new Error('Проект недоступен на выбранном хосте. Выберите проект ещё раз.')
@@ -246,9 +277,13 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli,
     } catch (error) {
       if (error instanceof OutcomeUnknown) {
         await receipt?.interrupted()
+        treeWorkflow.notify()
         return { unconfirmed: true as const, message: error.message }
       }
-      await receipt?.commit()
+      if (receipt) {
+        await receipt.commit()
+        treeWorkflow.notify()
+      }
       throw error
     } finally {
       pendingWorktrees.delete(key)
@@ -340,15 +375,13 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli,
       throw error
     })
     signal.throwIfAborted()
+    active?.checkTask(project.id, taskId, task.key)
     return { task }
   })
   orca.panels.handle('taskSupplement', async (input, request) => {
     const { config, project, signal } = await readProject(input?.projectId, request.signal)
     const taskId = requiredText(input?.taskId, 'Задача')
-    await getTaskSummary(config, project.id, taskId, signal).catch(error => {
-      if (!signal.aborted) active?.unavailable(project.id, taskId)
-      throw error
-    })
+    await summary(config, project, taskId, signal)
     const knownProjects = await projects(config, false, undefined, signal)
     const workspaceProjects = new Map(knownProjects.filter(row => row.workspaceId === project.workspaceId)
       .map(row => [row.id, row]))
@@ -405,8 +438,9 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli,
     const supported = await supportsChatSend()
     return { supported, groups: supported ? await listChatGroups() : [] }
   })
-  orca.panels.handle('sendChat', async (input, { signal }) => {
-    const config = await requireConnection()
+  orca.panels.handle('sendChat', async (input, request) => {
+    const signal = taskReader.readSignal(request.signal)
+    const config = await formConnection(input)
     const instruction = requiredText(input?.instruction, 'Поручение')
     const chatId = requiredText(input?.chatId, 'Чат')
     if (instruction.length > 4000) throw new Error('Поручение должно быть не длиннее 4000 символов.')
@@ -415,7 +449,7 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli,
     pendingChats.add(chatId)
     try {
       if (!await supportsChatSend()) throw new Error('Обновите Orca до версии с командой agent send.')
-      const [task, groups] = await Promise.all([verifyTask(config, input), listChatGroups()])
+      const [task, groups] = await Promise.all([verifyTask(config, input, signal), listChatGroups()])
       const target = groups.find(group => group.id === input.orcaProjectId)
       if (!target?.chats.some(chat => chat.id === chatId)) {
         throw new Error('Чат больше недоступен в этом проекте. Выберите чат ещё раз.')

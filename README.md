@@ -2,9 +2,9 @@
 title: "Kaneo for Orca"
 description: "Install the panel, browse Kaneo tasks and send instructions to an Orca agent."
 status: draft
-version: "0.15.0"
+version: "0.16.0"
 date: "2026-12-27"
-reason: "Document candidate approval, rollback and separate installed and development checks."
+reason: "Explain stale form rejection, worktree recovery after restart and partially imported links."
 tags: [orca, kaneo, reference]
 ---
 
@@ -240,7 +240,10 @@ Review the latest comments and suggest a plan.
 ```
 
 Only **Отправить** sends the message. Before sending, the worker checks the
-task, the selected text and the chat's project again. The full description,
+task, the selected text and the chat's project again. If the connection or
+task key changes, reopen the card before sending or creating a worktree.
+When local worktree IDs have conflicting owners, the chat appears under
+**Без проекта**. Verify the recipient manually. The full description,
 comments and API key stay out of the automatic message. Message text passes
 through local CLI arguments. Keep secrets out of it.
 
@@ -268,10 +271,11 @@ such as `feature/app-1` even if Orca returns `refs/heads/feature/app-1`.
 Before creation the plugin reserves a local recovery record. If it cannot
 save that record, creation does not start. If Orca confirms creation but
 the link fails to save, check the existing worktree in Orca and link it
-manually when storage is available. The warning survives a restart.
-If the ID could not be recorded, use **Я проверил связь** after verifying
-the outcome and linking any existing tree. This dismisses the warning
-without repeating creation.
+manually when storage is available. An unresolved attempt blocks further
+creation for this task across panels and restarts. If the tree is remote,
+gone or missing an ID, check the outcome in Orca. Link the existing tree
+when possible. Use **Я проверил связь** under **Рабочие деревья** to dismiss
+the remaining warning. This action neither creates a tree nor adds a link.
 
 ## Manage worktree links
 
@@ -319,7 +323,8 @@ saved links. Each task is checked again when opened.
 - A warning means the plugin cannot verify the links or needs a primary.
   If the primary task is unavailable, use **Связанные задачи** to check
   the remaining links and choose a new primary. Links to inaccessible
-  projects stay hidden. Refresh the source board to import older links.
+  projects stay hidden. During a partial import you can still open known
+  links. Refresh the source board to import older links.
 
 Use **Вернуться к доске** to return to the same selection, filters and open
 form. When the same task already has an open form, **Вернуться к открытой

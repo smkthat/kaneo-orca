@@ -2,6 +2,7 @@ import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import type { JsonValue } from 'orca/worker'
 import * as hostCli from './chat.ts'
 import { registerHandlers } from './worker.ts'
+import { treeKey } from './tree-links.ts'
 import { revision } from './workflow-preferences.ts'
 
 const project = { id: 'p', workspaceId: 'w', name: 'Board', slug: 'APP' }
@@ -26,7 +27,7 @@ async function setup({ storage = {}, mapped = true, collision = false, hold = fa
   storage?: Record<string, JsonValue>; mapped?: boolean; collision?: boolean; hold?: boolean; missingMethod?: string
 } = {}) {
   const state = {
-    opens: 0, denied: 0, deniedTask: 't7', branch: tree.branch, requests: [] as string[],
+    opens: 0, denied: 0, deniedTask: 't7', number: 7, branch: tree.branch, requests: [] as string[],
     hold, lostProject: false, duplicate: false, secondProject: false, release: undefined as (() => void) | undefined,
     focus: collision ? 'identity:key' : 'a',
   }
@@ -58,7 +59,8 @@ async function setup({ storage = {}, mapped = true, collision = false, hold = fa
         state.hold = false
         await new Promise<void>(resolve => { state.release = resolve })
       }
-      return Response.json({ id: path.slice(-2), projectId: path.endsWith('t9') ? 'q' : 'p', number: Number(path.slice(-1)),
+      return Response.json({ id: path.slice(-2), projectId: path.endsWith('t9') ? 'q' : 'p',
+        number: path.endsWith('t7') ? state.number : Number(path.slice(-1)),
         status: 'todo', priority: 'high', title: 'Review' })
     }
     throw new Error('Unexpected request')
@@ -71,6 +73,11 @@ async function setup({ storage = {}, mapped = true, collision = false, hold = fa
       { ...tree, identity: { key: 'key' }, branch: state.branch },
     ], projects: [group] }),
     listKnownWorktrees: async () => ({ truncated: false, trees: [tree] }),
+    supportsChatSend: async () => true,
+    listChatGroups: async () => [],
+    listWorktreeOptions: async () => ({ targets: [], parents: [], agents: [] }),
+    sendChat: async () => { throw new Error('Unexpected delivery') },
+    createOrcaWorktree: async () => { throw new Error('Unexpected creation') },
   }, { open: async () => { state.opens++ }, deadline: 1200 }) }, { host })
   const last = () => host.callsOf('statusBar.update').at(-1) as { text?: string; icon?: string; visible?: boolean } | undefined
   async function command(name = 'kaneo.links') {
@@ -172,6 +179,69 @@ test('incomplete legacy coverage and an unmapped project cannot claim a verified
       await assert.rejects(app.worker.request('navigationRefresh', { ...target, intent: 'links' }))
     } finally { await app.close() }
   }
+})
+
+test('a fresh detail reading a renumbered primary replaces the stale status key', async () => {
+  const app = await setup()
+  try {
+    const { connectionId, focus, revision } = await app.command()
+    const task = { projectId: 'p', taskId: 't7' }
+    await app.worker.request('navigationEdit', { connectionId, focus, revision, kind: 'link', ...task })
+    await until(() => app.last()?.text === 'APP-7')
+    app.state.number = 88
+    assert.equal((await app.worker.request('detail', task)).task.key, 'APP-88')
+    await until(() => app.last()?.text === 'APP-88')
+  } finally { await app.close() }
+})
+
+test('a denied task summary clears the verified key on reads and before either delivery', async () => {
+  for (const method of ['linkedWork', 'treeChoices', 'sendChat', 'createWorktree'] as const) {
+    const app = await setup()
+    try {
+      const { connectionId, focus, revision } = await app.command()
+      const task = { projectId: 'p', taskId: 't7' }
+      await app.worker.request('navigationEdit', { connectionId, focus, revision, kind: 'link', ...task })
+      await until(() => app.last()?.text === 'APP-7')
+      app.state.denied = 403
+      const input = {
+        ...task, connectionId, expectedKey: 'APP-7', expectedUrl: '', excerpt: '', orcaProjectId: 'group',
+      }
+      const attempt = method === 'sendChat'
+        ? app.worker.request(method, { ...input, instruction: 'Review', chatId: 'chat' })
+        : method === 'createWorktree'
+          ? app.worker.request(method, {
+              ...input, environment: 'local', setupId: 'ready', name: 'Test', branch: 'test', base: '',
+              parent: '', note: '', setup: 'skip', source: '', agent: '', surface: '', model: '', effort: '',
+              prompt: '', includeTask: false, activate: true,
+            })
+          : app.worker.request(method, task)
+      await assert.rejects(attempt, /403/)
+      await until(() => app.last()?.icon === 'warning')
+      assert.equal(app.last()?.text, 'Kaneo')
+    } finally { await app.close() }
+  }
+})
+
+test('an incomplete import permits verified links without advertising an empty tree', async () => {
+  const first = await setup()
+  let storage: Record<string, JsonValue>
+  try {
+    const { connectionId, focus, revision } = await first.command()
+    await first.worker.request('navigationEdit', {
+      connectionId, focus, revision, kind: 'link', projectId: 'p', taskId: 't7',
+    })
+    storage = first.host.data().storage as Record<string, JsonValue>
+  } finally { await first.close() }
+  const legacy = treeKey(account, 'q', 't9')
+  const app = await setup({ storage: { ...storage, [legacy]: [{ id: 'foreign', environment: 'paired', branch: 'feat' }] } })
+  try {
+    const list = await app.command()
+    assert.equal(list.mode, 'list')
+    assert.ok(list.warning)
+    assert.equal(list.entries[0].key, 'APP-7')
+    assert.equal((await app.command('kaneo.primary')).mode, 'card')
+    await until(() => app.last()?.icon === 'warning')
+  } finally { await app.close() }
 })
 
 test('a checkout on the same worktree invalidates confirmation of a branch suggestion', async () => {

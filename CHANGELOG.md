@@ -2,9 +2,9 @@
 title: "Kaneo for Orca changelog"
 description: "User-visible changes to the Kaneo plugin for Orca."
 status: active
-version: "1.8.0"
+version: "1.9.0"
 date: "2026-12-27"
-reason: "Clarify the 0.4.0 candidate status, upgrade approval and navigation fallback."
+reason: "Record connection checks, worktree recovery and status corrections in the candidate."
 tags: [orca, kaneo, reference]
 ---
 
@@ -53,6 +53,12 @@ the installed plugin and development mode.
 
 ### Bug Fixes
 
+- Reject chat and worktree actions from a previous connection or an outdated
+  task preview. Keep local chats separate from remote worktrees with the same ID.
+- [Check a previous creation](README.md#create-a-worktree) before trying
+  again, even after restart. A missing or remote tree can be acknowledged.
+- Keep known links available during partial or concurrent imports and
+  clear stale status keys when a task changes or access is denied.
 - Place search to the left of the My Tasks filter in the task list toolbar.
 - Let task labels use available row space when the title is short or the
   task has no due date.

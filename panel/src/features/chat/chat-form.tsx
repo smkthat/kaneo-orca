@@ -16,6 +16,7 @@ import { useTaskDraft } from "./task-drafts";
 import { TaskExcerpt, TaskMessagePreview } from "./task-excerpt";
 
 export type TaskActionProps = {
+  connectionId: string;
   draftScope: string;
   projectId: string;
   catalog: ProjectCatalog;
@@ -23,7 +24,7 @@ export type TaskActionProps = {
   onClose: (message?: string) => void;
 };
 
-export function ChatForm({ draftScope, projectId, task, onClose }: TaskActionProps) {
+export function ChatForm({ connectionId, draftScope, projectId, task, onClose }: TaskActionProps) {
   const [groups, setGroups] = useState<ChatGroup[]>([]);
   const [target, setTarget] = useState<ChatSelection>();
   const [missingLink, setMissingLink] = useState(false);
@@ -99,6 +100,7 @@ export function ChatForm({ draftScope, projectId, task, onClose }: TaskActionPro
           const result = await request(
             "sendChat",
             {
+              connectionId,
               projectId,
               taskId: task.id,
               orcaProjectId: project.id,

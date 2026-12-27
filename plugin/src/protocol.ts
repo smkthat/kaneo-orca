@@ -121,7 +121,7 @@ export type NavigationTarget = {
 }
 export type NavigationOffer = { id: string; intent: NavigationIntent; target: NavigationTarget }
 export type NavigationGuard = Pick<NavigationTarget, 'connectionId' | 'focus' | 'revision'>
-export type MessageContext = { expectedKey: string; expectedUrl: string; excerpt: string }
+export type MessageContext = { connectionId: string; expectedKey: string; expectedUrl: string; excerpt: string }
 type Unconfirmed = { unconfirmed: true; message: string }
 export type LinkedTree = {
   id: string; environment: string; branch: string; status: 'available' | 'missing' | 'unknown'

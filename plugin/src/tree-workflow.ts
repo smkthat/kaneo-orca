@@ -1,6 +1,6 @@
 /** Bind account-local worktree links to verified Kaneo tasks and Orca inventory. */
 import type { OrcaWorkerApi } from 'orca/worker'
-import { getTaskSummary, type Config, type Project } from './api.ts'
+import type { Config, Project, Task } from './api.ts'
 import type * as hostCli from './chat.ts'
 import type { createBoardPages } from './board-pages.ts'
 import { displayBranch } from './git-ref.ts'
@@ -23,6 +23,7 @@ type Services<C extends Connection> = {
   account(config: C): string
   serialize<T>(action: () => Promise<T>): Promise<T>
   projects(config: C, refresh: boolean, warn?: (message: string) => void, signal?: AbortSignal): Promise<Project[]>
+  summary(config: C, project: Project, taskId: string, signal: AbortSignal): Promise<Task>
   signal(request: AbortSignal): AbortSignal
 }
 const stale = 'Связи изменились. Обновите список и повторите выбор.'
@@ -77,8 +78,14 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
   const pageScope = (config: C, task: TaskSelection) => revision(config.connectionId, task.projectId, task.taskId)
   const failedImports = new Set<string>()
   const journal = creationJournal(storage)
-  const reserve = (config: C, task: TaskSelection, target: Omit<TreeRef, 'id'>) =>
-    journal.begin(account(config), task, target)
+  // Serialize the check and reservation across panels. Restarting cannot make a lost receipt safe to retry.
+  const reserve = (config: C, task: TaskSelection, target: Omit<TreeRef, 'id'>) => serialize(async () => {
+    const scope = account(config)
+    if (await journal.matching(scope, task)) {
+      throw new Error('Проверьте предыдущее создание в Orca и подтвердите проверку в разделе «Рабочие деревья».')
+    }
+    return journal.begin(scope, task, target)
+  })
   const notify = () => {
     orca.panels.post('treeLinks.changed', {})
     services.changed?.()
@@ -89,10 +96,21 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     const scope = account(config)
     const key = scope + ':' + projectId
     try {
-      const data = await snapshot(config)
-      const result = await migrateBoard(storage, scope, projectId, tasks, data, inventoryReader(cli), signal)
+      // Two panels can import the same generation. Recompute once against the winner, never overwrite it.
+      const read = inventoryReader(cli)
+      const attempt = async () => {
+        const data = await snapshot(config)
+        const result = await migrateBoard(storage, scope, projectId, tasks, data, read, signal)
+        signal.throwIfAborted()
+        return serialize(async () => {
+          if (!await currentIndex(storage, scope, data)) return null
+          if (result.changed) await saveIndex(storage, scope, data, signal)
+          return result
+        })
+      }
+      const result = await attempt() ?? await attempt()
       signal.throwIfAborted()
-      if (result.changed) await serialize(() => saveIndex(storage, scope, data, signal))
+      if (!result) throw new Error(stale)
       const wasIncomplete = failedImports.has(key)
       if (result.complete) failedImports.delete(key)
       else failedImports.add(key)
@@ -158,9 +176,9 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     signal.throwIfAborted()
     if (complete) complete = await currentIndex(storage, scope, data)
     signal.throwIfAborted()
-    const warning = pending?.checkId
-      ? 'Orca не сохранила ID дерева. Проверьте результат создания в Orca и привяжите найденное дерево перед подтверждением.'
-      : pending ? 'Проверьте созданное дерево в Orca и привяжите его вручную. Не создавайте его повторно.' : incomplete
+    const warning = !pending ? incomplete : !pending.checkId ? 'Orca создаёт рабочее дерево…'
+      : (pending.unknown ? 'ID дерева не сохранён. ' : 'Связь с созданным деревом не сохранена. ') +
+        'Проверьте результат в Orca. По возможности привяжите дерево вручную. Подтверждение только снимет предупреждение.'
     return services.pages(pageScope(config, task), {
       trees, complete, layout: treeLayout, revision: stamp(config, data), ...(!complete && { warning }),
       ...(pending?.checkId && { pendingCheckId: pending.checkId }),
@@ -176,7 +194,7 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
       if (typeof task.cursor !== 'string') throw new Error('Проверьте курсор.')
       return services.pages(pageScope(config, task), task.cursor)
     }
-    await getTaskSummary(config, project.id, task.taskId, signal)
+    await services.summary(config, project, task.taskId, signal)
     return readWork(config, task, await snapshot(config), visible, signal)
   })
 
@@ -184,7 +202,7 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     const signal = services.signal(request.signal)
     const config = await connection()
     const { project } = await access(config, task, signal)
-    const summary = await getTaskSummary(config, project.id, task.taskId, signal)
+    const summary = await services.summary(config, project, task.taskId, signal)
     return choices(orca, cli, taskKey(summary, project), signal)
   })
 
@@ -220,7 +238,7 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     const signal = services.signal(request.signal)
     const config = await connection()
     const { project, visible } = await access(config, input, signal)
-    await getTaskSummary(config, project.id, input.taskId, signal)
+    await services.summary(config, project, input.taskId, signal)
     const data = await serialize(async () => {
       const current = await loadIndex(storage, account(config))
       signal.throwIfAborted()
@@ -241,7 +259,7 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     signal.throwIfAborted()
     if (task?.revision !== stamp(config, data)) throw new Error(stale)
     const { project, visible } = await access(config, task, signal)
-    const summary = await getTaskSummary(config, project.id, task.taskId, signal)
+    const summary = await services.summary(config, project, task.taskId, signal)
     const key = taskKey(summary, project)
     const linked = await apply(data, key, visible, signal, config)
     await serialize(async () => {
@@ -277,10 +295,10 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
       const next = detach(data, input, input.edgeId, input.replacement)
       if (next) {
         const { project } = await access(config, next, signal)
-        const summary = await getTaskSummary(config, project.id, next.taskId, signal)
+        const summary = await services.summary(config, project, next.taskId, signal)
         labelTask(data, next, taskKey(summary, project))
       }
     }))
 
-  return { importBoard, reserve, created, reverse, edit }
+  return { importBoard, reserve, created, reverse, edit, notify }
 }

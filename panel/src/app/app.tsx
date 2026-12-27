@@ -481,6 +481,7 @@ function TaskDesk({
       </div>
       <TaskDetail
         key={JSON.stringify([projectId, taskId, linkRevision])}
+        connectionId={connectionId}
         draftScope={draftScope}
         taskId={taskId}
         projectId={projectId}

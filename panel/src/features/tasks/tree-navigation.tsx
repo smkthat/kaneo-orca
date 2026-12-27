@@ -128,6 +128,7 @@ export function TreeNavigation({ offer, editor, draftScope, onBack, onSetup }: P
       {card && board && catalog ? (
         <TaskDetail
           key={JSON.stringify([card.projectId, card.taskId])}
+          connectionId={connectionId}
           draftScope={draftScope}
           projectId={card.projectId}
           taskId={card.taskId}

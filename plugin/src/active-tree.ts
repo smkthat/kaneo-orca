@@ -52,12 +52,12 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
       connectionId: config.connectionId, focus, tree, projectId, revision: links.revision,
       branch: displayBranch(snapshot.branch ?? ''), entries: [] as NavigationEntry[],
     }
-    let warning = covered && restricted
+    let warning = !covered && links.tasks.length ? links.warning : covered && restricted
       ? 'Часть проектов недоступна. Показаны только связи с доступными проектами.'
       : undefined
     const primary = links.primary
     if (pending?.signal === request) track(projectId, links.tasks)
-    if (covered && primary) {
+    if (primary) {
       const project = owners.get(primary.projectId)
       if (!project) throw new Error(stale)
       try {
@@ -71,11 +71,9 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
         warning = 'Основная задача недоступна. Проверьте остальные связи и выберите другую основную задачу.'
       }
     }
-    if (covered) {
-      for (const task of links.tasks) {
-        if (primary && primary.projectId === task.projectId && primary.taskId === task.taskId) continue
-        common.entries.push({ ...task, primary: false, key: savedTaskKey(data, task), title: '' })
-      }
+    for (const task of links.tasks) {
+      if (primary && primary.projectId === task.projectId && primary.taskId === task.taskId) continue
+      common.entries.push({ ...task, primary: false, key: savedTaskKey(data, task), title: '' })
     }
     if (!(await currentIndex(orca.storage, services.account(config), data)) || focusEpoch !== workflow.epoch()) {
       throw new Error(stale)
@@ -231,9 +229,15 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
       if (!rows.length || [...trackedProjects].some(id => rows.filter(row => row.id === id).length !== 1)) unavailable()
       else if (readingStatus) refresh()
     },
-    checkBoard(projectId: string, rows: { id: string }[]) {
-      if (verified?.projectId === projectId && !rows.some(row => row.id === verified?.taskId)) unavailable(projectId)
-      else if (readingStatus) refresh()
+    checkTask(projectId: string, taskId: string, key: string) {
+      if (verified?.projectId === projectId && verified.taskId === taskId && verified.key !== key) refresh()
+    },
+    checkBoard(projectId: string, rows: { id: string; key: string }[]) {
+      if (verified?.projectId === projectId) {
+        const row = rows.find(entry => entry.id === verified?.taskId)
+        if (!row) unavailable(projectId)
+        else if (row.key !== verified.key) refresh()
+      } else if (readingStatus) refresh()
     },
     stop() {
       version++

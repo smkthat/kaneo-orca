@@ -27,7 +27,7 @@ const setupOptions = [
   { id: "run", label: "Запустить" },
 ];
 
-export function WorktreeForm({ draftScope, projectId, catalog, task, onClose }: TaskActionProps) {
+export function WorktreeForm({ connectionId, draftScope, projectId, catalog, task, onClose }: TaskActionProps) {
   const [context, setContext] = useState<{
     environments: Choice[];
     links: ProjectLink[];
@@ -169,6 +169,7 @@ export function WorktreeForm({ draftScope, projectId, catalog, task, onClose }: 
       const result = await request(
         "createWorktree",
         {
+          connectionId,
           projectId,
           taskId: task.id,
           orcaProjectId: selectedHost.projectId,
