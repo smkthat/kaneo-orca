@@ -15,6 +15,7 @@ import { validRef } from './git-ref.ts'
 import { taskMessage } from './task-message.ts'
 import { registerTreeWorkflow } from './tree-workflow.ts'
 import { revision } from './workflow-preferences.ts'
+import { readViews } from './board-views.ts'
 import { createBoardPages } from './board-pages.ts'
 import * as hostCli from './chat.ts'
 import type { MessageContext, PanelState } from './protocol.ts'
@@ -24,7 +25,7 @@ const secretName = 'connection-v1'
 
 function publicState(config: Connection | null): PanelState {
   return {
-    connected: Boolean(config), apiUrl: config?.apiUrl ?? '', webUrl: config?.webUrl ?? '',
+    connectionId: config?.connectionId ?? '', connected: Boolean(config), apiUrl: config?.apiUrl ?? '', webUrl: config?.webUrl ?? '',
     account: config?.account ?? '', projectId: config?.projectId ?? '',
     themeScope: config ? accountScope(config) : ''
   }
@@ -97,6 +98,23 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
     signal.throwIfAborted()
     return { config, project, signal }
   }
+
+  async function projectViews(input: { projectId: string; connectionId: string }, request: AbortSignal) {
+    const { config, project, signal } = await readProject(input?.projectId, request)
+    if (!input.connectionId || input.connectionId !== scope(config)) throw new Error('Подключение изменилось. Обновите панель.')
+    const result = await readViews(orca.storage, accountScope(config), scope(config), project.id)
+    signal.throwIfAborted()
+    return result
+  }
+
+  orca.panels.handle('boardViews', async (input, { signal }) => (await projectViews(input, signal)).current)
+  orca.panels.handle('changeBoardViews', (input, { signal }) => change(async () => {
+    const views = await projectViews(input, signal)
+    const saved = await views.update(input.revision, input.change)
+    const { projectId, connectionId } = input
+    if (views.current !== saved) orca.panels.post('boardViews.changed', { projectId, connectionId, revision: saved.revision })
+    return saved
+  }))
 
   async function verifyTask(config: Connection, input: MessageContext & { projectId: string; taskId: string }) {
     const project = await findProject(config, requiredText(input?.projectId, 'Проект Kaneo'))

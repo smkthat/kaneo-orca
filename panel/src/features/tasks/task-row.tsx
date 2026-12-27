@@ -1,3 +1,4 @@
+import { localDeadline } from "./task-filters";
 import { SubtaskProgressGlyph } from "@/components/task-chips/subtask-progress-glyph";
 import { cn } from "@/lib/cn";
 import type { SubtaskRow } from "@/lib/subtask-tree";
@@ -32,8 +33,7 @@ export function ListTaskRow({
       ? [...task.labelDetails]
       : task.labels.map((name) => ({ id: name, name, color: "" }))
   ).sort((left, right) => labelSorter.compare(left.name, right.name));
-  const due = task.dueDate ? new Date(task.dueDate) : null;
-  const dueDate = due && Number.isFinite(due.getTime()) ? due : null;
+  const dueDate = localDeadline(task.dueDate);
   const overdue = dueDate && !isCompleted && dueDate < new Date(new Date().setHours(0, 0, 0, 0));
   const progress = task.subtaskCounts;
   const assignee = task.assignee || (task.assigned ? "Исполнитель" : "Без исполнителя");

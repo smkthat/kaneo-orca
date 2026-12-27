@@ -1,3 +1,4 @@
+import { localDeadline } from "./task-filters";
 import { CalendarDays, GitBranch, MessageSquareShare, Tag } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { propertyChipClass } from "@/components/custom-fields/property-chip-class";
@@ -40,7 +41,10 @@ export function TaskDetail({
   rows,
   onEditing,
   onOpenTask,
+  favorite,
+  onFavorite,
   onLoaded,
+  onVisit,
   mobileOpen,
   focusHeading = false,
   openingLinkedTask = false,
@@ -54,7 +58,10 @@ export function TaskDetail({
   rows: TaskRow[];
   onEditing: (active: boolean) => void;
   onOpenTask: (projectId: string, taskId: string) => boolean;
+  favorite: boolean;
+  onFavorite?: () => void;
   onLoaded: (task: TaskCard) => void;
+  onVisit?: () => void;
   mobileOpen: boolean;
   focusHeading?: boolean;
   openingLinkedTask?: boolean;
@@ -112,6 +119,11 @@ export function TaskDetail({
     };
   }, [taskId, projectId, attempt, onLoaded]);
 
+  // A row click can select the card already shown by the desktop preview.
+  useEffect(() => {
+    if (task && task.id === taskId && !openingLinkedTask) onVisit?.();
+  }, [task, taskId, openingLinkedTask, onVisit]);
+
   useEffect(() => {
     if (action) formArea.current?.focus();
   }, [action]);
@@ -147,7 +159,7 @@ export function TaskDetail({
     isFinal: false,
     position: 0,
   };
-  const dueDate = task?.dueDate ? new Date(task.dueDate) : null;
+  const dueDate = localDeadline(task?.dueDate);
   const labels =
     task?.labelDetails ?? task?.labels.map((name) => ({ id: name, name, color: "" })) ?? [];
   function close(message = "") {
@@ -160,6 +172,8 @@ export function TaskDetail({
   return (
     <section aria-label="Карточка задачи" className="task-detail panel-scroll min-w-0">
       <TaskHeader
+        favorite={favorite}
+        onFavorite={onFavorite}
         task={openingLinkedTask ? undefined : task}
         project={project}
         rows={rows}
@@ -211,7 +225,7 @@ export function TaskDetail({
                 {task.assignee || "Без исполнителя"}
               </span>
             </span>
-            {dueDate && Number.isFinite(dueDate.getTime()) && (
+            {dueDate && (
               <span className={detailChip} aria-label="Срок">
                 <CalendarDays aria-hidden className="text-muted-foreground" />
                 <time dateTime={task.dueDate ?? undefined}>{dueDateFormatter.format(dueDate)}</time>

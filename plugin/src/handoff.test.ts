@@ -33,7 +33,7 @@ const boardLabels = [
 ]
 const boardRow: TaskRow = {
   id: 't', key: 'APP-1', title: 'Board title', status: 'peer-review', statusName: 'Peer review',
-  priority: 'high', assignee: 'Demo', mine: true, labels: ['Backend', 'Needs review'],
+  priority: 'high', assignee: 'Demo', assigneeId: 'demo', number: 1, mine: true, labels: ['Backend', 'Needs review'],
   isSubtask: true, bucket: 'tasks', assigned: true, labelDetails: boardLabels,
   dueDate: boardTask.dueDate, subtaskCounts: { completed: 1, total: 3 },
   assigneeImage: 'https://api.invalid/api/user/avatar/demo',
@@ -116,7 +116,7 @@ test('preserves the tasks response and merges incomplete labels without per-task
     assert.deepEqual(await worker.request('tasks', { projectId: 'p' }), {
       tasks: [boardRow, {
         id: 'planned-id', key: 'planned-id', title: 'Planned task', status: 'planned', statusName: 'Запланировано',
-        priority: 'none', assignee: '', mine: false, labels: [], isSubtask: false,
+        priority: 'none', assignee: '', assigneeId: null, number: null, mine: false, labels: [], isSubtask: false,
         bucket: 'backlog', assigned: false, labelDetails: [], dueDate: null,
       }],
       columns: boardColumns, includeSubtasks: false,
@@ -542,5 +542,71 @@ test('denied successors leave the full membership and primary unchanged', async 
       assert.deepEqual(after.primary, selection)
       assert.equal(after.tasks.length, id === 'other' ? 2 : 3)
     }
+  } finally { await close() }
+})
+
+test('scopes board views, favorites and the last twelve distinct visits without reading task details', async () => {
+  const { worker, state, routes, close } = await fixture()
+  try {
+    const connection = await worker.request('connect', config)
+    const project = { projectId: 'p', connectionId: connection.connectionId }
+    const load = () => worker.request('boardViews', project)
+    let board = await load()
+    const save = async (change: PluginRequestInput<'changeBoardViews'>['change']) => {
+      board = await worker.request('changeBoardViews', { ...project, revision: board.revision, change })
+    }
+    const first = board.revision
+    const query = { ...board.query, text: 'Demo', mine: true, quick: 'recent' as const }
+    await save({ kind: 'query', query })
+    assert.equal(board.query.text, '')
+    await save({ kind: 'create', name: 'Recent', query })
+    const id = board.views[0].id
+    assert.deepEqual(board.views[0].query, query)
+    await save({ kind: 'rename', name: 'New', id })
+    await save({ kind: 'default', id })
+    assert.equal((await load()).defaultId, id)
+    await assert.rejects(worker.request('changeBoardViews', { ...project, revision: first, change: { kind: 'delete', id } }), /изменились/)
+    await assert.rejects(save({ kind: 'query', query: { ...query, sort: 'bad' as never } }))
+    assert.equal((await load()).views[0].name, 'New')
+    await save({ kind: 'favorite', taskId: 't', pinned: true })
+    await save({ kind: 'favorite', taskId: 't', pinned: true })
+    assert.deepEqual(board.pinned, ['t'])
+    for (let i = 0; i < 13; i++) await save({ kind: 'visit', taskId: String(i) })
+    await save({ kind: 'visit', taskId: '5' })
+    assert.deepEqual(board.recent, ['5', '12', '11', '10', '9', '8', '7', '6', '4', '3', '2', '1'])
+    assert.equal(routes.some(path => path.includes('/task/')), false)
+    await assert.rejects(worker.request('boardViews', { ...project, projectId: 'private' }), /недоступен/)
+    state.userId = 'other'
+    const other = await worker.request('connect', config)
+    await assert.rejects(load(), /Подключение/)
+    await assert.rejects(save({ kind: 'visit', taskId: 'old' }), /Подключение/)
+    project.connectionId = other.connectionId
+    assert.deepEqual((await load()).views, [])
+    state.userId = 'demo'
+    project.connectionId = (await worker.request('connect', config)).connectionId
+    await assert.rejects(save({ kind: 'delete', id }), /изменились/)
+    board = await load()
+    assert.deepEqual(board.pinned, ['t'])
+    await save({ kind: 'delete', id })
+    assert.equal(board.defaultId, '')
+    assert.equal(board.query.mine, true)
+    await save({ kind: 'favorite', taskId: 't', pinned: false })
+    assert.deepEqual(board.pinned, [])
+  } finally { await close() }
+})
+
+test('merges concurrent visits without rebasing stale edits or crossing connection boundaries', async () => {
+  const { worker, close } = await fixture()
+  try {
+    const { connectionId } = await worker.request('connect', config)
+    const project = { projectId: 'p', connectionId }
+    const { revision } = await worker.request('boardViews', project)
+    const visit = (taskId: string) => worker.request('changeBoardViews', {
+      ...project, revision, change: { kind: 'visit', taskId },
+    })
+    await Promise.all([visit('first'), visit('second')])
+    assert.deepEqual((await worker.request('boardViews', project)).recent, ['second', 'first'])
+    await worker.request('connect', config)
+    await assert.rejects(visit('old'), /Подключение/)
   } finally { await close() }
 })

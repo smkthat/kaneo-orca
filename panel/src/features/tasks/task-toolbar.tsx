@@ -16,11 +16,12 @@ import type { ProjectRef } from "../../../../plugin/src/protocol";
 import { IconButton, projectGroups } from "../../app/controls";
 import { segmentedGroupClass, segmentedItemClass } from "../../app/segmented-control";
 
-export type TaskScope = "tasks" | "backlog";
+export type TaskScope = "tasks" | "backlog" | "all";
 
 const scopes = [
   { id: "tasks", label: "Задачи" },
   { id: "backlog", label: "Бэклог" },
+  { id: "all", label: "Все" },
 ] as const;
 
 function ProjectIcon({ name }: { name?: string | null }) {
@@ -148,9 +149,11 @@ export function TaskToolbar({
             <button
               key={id}
               type="button"
+              disabled={busy}
               aria-pressed={scope === id}
               className={cn(
                 segmentedItemClass,
+                "@max-[23rem]/task-pane:px-1",
                 scope === id ? "bg-accent text-foreground shadow-xs/5" : undefined,
               )}
               onClick={() => onScope(id)}
@@ -173,6 +176,7 @@ export function TaskToolbar({
               ref={inputRef}
               autoFocus
               type="search"
+              disabled={busy}
               size="sm"
               maxLength={256}
               aria-label="Поиск по названию или номеру задачи"
@@ -197,6 +201,7 @@ export function TaskToolbar({
             />
             {query && (
               <IconButton
+                disabled={busy}
                 label="Очистить поиск"
                 className="absolute top-0 right-0 size-7"
                 onClick={() => {
@@ -211,6 +216,7 @@ export function TaskToolbar({
         ) : (
           <IconButton
             ref={searchButtonRef}
+            disabled={busy}
             label="Поиск задач"
             className="ml-auto size-7"
             aria-expanded={false}
@@ -220,6 +226,7 @@ export function TaskToolbar({
           </IconButton>
         )}
         <IconButton
+          disabled={busy}
           label="Мои задачи"
           className={cn(
             "size-7",

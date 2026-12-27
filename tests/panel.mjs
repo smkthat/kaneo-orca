@@ -767,8 +767,275 @@ async function checkTreeLinks(browser, width) {
   await page.close();
 }
 
+/** Losing focus must clear the latest queued ad hoc query without changing its other conditions. */
+async function checkDeferredTreeReset(browser, changeMine) {
+  const page = await browser.newPage({ viewport: { width: 1180, height: 900 }, reducedMotion: "reduce" });
+  page.setDefaultTimeout(5000);
+  await page.route("**/*", servePanel);
+  await page.addInitScript(installOrca, { pin: "p", boardTree: true });
+  await page.goto(origin);
+  const tree = button(page, "С этим деревом: подтверждённые связи");
+  const mine = button(page, "Мои задачи");
+  if (changeMine) {
+    await tree.click();
+    await page.waitForFunction(() => window.fixture.views.p.query.quick === "activeTree");
+  }
+  await page.evaluate(() => { window.fixture.hold = "query"; });
+  await (changeMine ? mine : tree).click();
+  await page.waitForFunction(() => !!window.fixture.resumeWrite);
+  await page.evaluate(() => window.fixture.focus("ambiguous"));
+  await page.waitForFunction(() => document.querySelector('[aria-label^="С этим деревом"]').ariaPressed === "false");
+  await page.evaluate(() => window.fixture.resumeWrite());
+  await page.waitForFunction(n => window.fixture.boardWrites.filter(kind => kind === "query").length >= n,
+    changeMine ? 3 : 2);
+  await page.reload();
+  await page.waitForFunction(() => window.fixture.reverseReads > 0);
+  await page.getByRole("heading", { name: "Проверить сборку" }).waitFor();
+  assert.equal(await tree.getAttribute("aria-pressed"), "false");
+  assert.equal(await mine.getAttribute("aria-pressed"), String(changeMine));
+  await page.close();
+}
+
+/** Hold a read, a write and an account refresh independently to exercise cross-panel ordering. */
+async function checkViewDelays(browser) {
+  const page = await browser.newPage({ viewport: { width: 1180, height: 900 }, timezoneId: "America/Los_Angeles" });
+  page.setDefaultTimeout(5000);
+  await page.route("**/*", servePanel);
+  await page.addInitScript(installOrca, { workspace: true, delayViews: true, rows: [
+    { title: "Срок", dueDate: "2026-03-07" }, { title: "Момент", dueDate: "2026-03-07T01:00:00Z" },
+  ] });
+  await page.goto(origin);
+  const mine = button(page, "Мои задачи");
+  await page.waitForFunction(() => !!window.fixture.finishRead);
+  for (const name of ["Поиск задач", "Мои задачи", "Все"]) assert.ok(await button(page, name).isDisabled());
+  await page.evaluate(() => window.fixture.finishRead());
+  await page.getByRole("heading", { name: "Срок" }).waitFor();
+  const dates = page.locator("time[datetime='2026-03-07']");
+  assert.equal(await dates.count(), 2);
+  for (const date of await dates.allTextContents()) assert.match(date, /^7\D/);
+  assert.match(await page.locator("time[datetime*='T01']").textContent(), /^6\D/);
+  await page.evaluate(() => { window.fixture.hold = "create"; });
+  await button(page, "Сохранить выборку").click();
+  await page.getByRole("textbox", { name: "Название выборки" }).fill("Старая");
+  await button(page, "Сохранить").click();
+  await page.waitForFunction(() => !!window.fixture.resumeWrite);
+  assert.ok(await mine.isDisabled());
+  await page.evaluate(() => window.fixture.resumeWrite());
+  await button(page, "Старая").waitFor();
+  await button(page, "Управление выборками").click();
+  await page.evaluate(() => {
+    window.fixture.delayViews = true;
+    window.fixture.finishRead = null;
+    window.fixture.views.p.views[0].name = "Новая";
+    window.fixture.changeBoard();
+  });
+  await page.waitForFunction(() => !!window.fixture.finishRead);
+  await button(page, "Удалить Старая").click();
+  await button(page, "Удалить").click();
+  await page.evaluate(() => window.fixture.finishRead());
+  await page.getByText(/Выборки изменились|Выборка изменилась/).first().waitFor();
+  assert.equal(await page.evaluate(() => window.fixture.views.p.views[0]?.name), "Новая");
+  await button(page, "Отмена").click();
+  await page.evaluate(() => {
+    window.fixture.hold = "query";
+    window.fixture.resumeWrite = null;
+  });
+  await mine.click();
+  await page.waitForFunction(() => !!window.fixture.resumeWrite);
+  await openTask(page, "Момент");
+  const project = page.locator(".task-pane").getByRole("combobox", { name: "Проект", exact: true });
+  await project.click();
+  await page.getByRole("option", { name: "Планирование" }).click();
+  await project.getByText("Планирование").waitFor();
+  await page.evaluate(() => window.fixture.resumeWrite());
+  await page.waitForFunction(() => window.fixture.views.p.recent[0] === "t2");
+  assert.deepEqual(await page.evaluate(() => window.fixture.views.q.recent), []);
+  await page.evaluate(() => window.fixture.reconnect());
+  await page.waitForFunction(() => !!window.fixture.finishState);
+  await mine.waitFor({ state: "hidden" });
+  assert.deepEqual(await page.evaluate(() => window.fixture.unexpected), []);
+  await page.close();
+}
+
+/** Delay the external refresh so that both panels act on the same initially empty star. */
+async function checkConcurrentViews(browser) {
+  const page = await browser.newPage({ viewport: { width: 1180, height: 900 }, reducedMotion: "reduce" });
+  page.setDefaultTimeout(5000);
+  await page.route("**/*", servePanel);
+  await page.addInitScript(installOrca, { pin: "p", boardTree: true });
+  await page.goto(origin);
+  const tree = button(page, "С этим деревом: подтверждённые связи");
+  await tree.click();
+  await page.waitForFunction(() => window.fixture.views.p.query.quick === "activeTree");
+  await page.reload();
+  await page.waitForFunction(() => window.fixture.reverseReads > 0);
+  await page.getByRole("heading", { name: "Разобрать отзывы" }).waitFor();
+  assert.equal(await tree.getAttribute("aria-pressed"), "true");
+  await page.evaluate(() => {
+    window.fixture.delayViews = true;
+    window.fixture.changeBoard();
+  });
+  await page.waitForFunction(() => !!window.fixture.finishRead);
+  await button(page, "Добавить в избранное").click();
+  await page.evaluate(() => window.fixture.finishRead());
+  await button(page, "Убрать из избранного").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.fixture.views.p.pinned), ["t2"]);
+  await button(page, "Привязать дерево").click();
+  await page.evaluate(() => window.fixture.focus("ambiguous"));
+  await page.waitForFunction(() => window.fixture.views.p.query.quick === "all");
+  await button(page, "Отмена").waitFor();
+  assert.equal(await tree.isDisabled(), true);
+  await page.close();
+}
+
+async function checkViewNavigation(browser) {
+  const page = await browser.newPage({ viewport: { width: 1180, height: 900 }, reducedMotion: "reduce" });
+  page.setDefaultTimeout(5000);
+  await page.route("**/*", servePanel);
+  await page.addInitScript(installOrca, { workspace: true, partial: true });
+  await page.goto(origin);
+  const title = page.getByRole("heading", { name: "Проверить сборку", exact: true });
+  await title.waitFor();
+  await button(page, "Поиск задач").click();
+  await page.getByRole("searchbox").fill("APP-1");
+  await page.locator('[data-task-row="t1"]').click();
+  await page.waitForFunction(() => window.fixture.views.p.recent[0] === "t1");
+  await button(page, "Переключить задачу").click();
+  await page.getByRole("menuitem", { name: /APP-2/ }).click();
+  await page.getByRole("heading", { name: "Разобрать отзывы" }).waitFor();
+  assert.equal(await page.locator('[data-task-row="t2"]').count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.fixture.views.p.recent), ["t2", "t1"]);
+  await page.getByRole("searchbox").fill("Нет совпадений");
+  await page.getByText(/По этому фильтру задач не найдено/).waitFor();
+  await page.getByRole("searchbox").fill("");
+  await button(page, "Мои задачи").click();
+  await button(page, "Сохранить выборку").click();
+  const field = page.getByRole("textbox", { name: "Название выборки" });
+  await field.fill("Первая");
+  await button(page, "Сохранить").click();
+  await button(page, "Управление выборками").click();
+  await button(page, "Переименовать Первая").click();
+  await field.fill("Вторая");
+  await button(page, "Сохранить").click();
+  await button(page, "По умолчанию Вторая").click();
+  await button(page, "Снять по умолчанию Вторая").click();
+  await button(page, "По умолчанию Вторая").click();
+  await button(page, "Удалить Вторая").click();
+  await button(page, "Удалить").click();
+  await page.getByText("Нет сохранённых выборок").waitFor();
+  assert.equal(await page.evaluate(() => window.fixture.views.p.defaultId), "");
+  await page.reload();
+  await title.waitFor();
+  assert.equal(await button(page, "Мои задачи").getAttribute("aria-pressed"), "true");
+  const project = page.locator(".task-pane").getByRole("combobox", { name: "Проект", exact: true });
+  await project.click();
+  await page.getByRole("option", { name: "Планирование" }).click();
+  await project.getByText("Планирование").waitFor();
+  await title.waitFor();
+  assert.equal(await button(page, "Мои задачи").getAttribute("aria-pressed"), "false");
+  assert.deepEqual(await page.evaluate(() => window.fixture.views.q.recent), []);
+  assert.equal(await page.getByRole("region", { name: "Фильтры и выборки" }).count(), 1);
+  await button(page, "Недавние: последние открытые карточки").click();
+  await page.getByText(/По этому фильтру задач не найдено/).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.fixture.unexpected), []);
+  await page.close();
+}
+
+async function checkBoardViews(browser, width) {
+  const page = await browser.newPage({ viewport: { width, height: 900 }, reducedMotion: "reduce" });
+  page.setDefaultTimeout(6000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.route("**/*", servePanel);
+  const rows = Array.from({ length: 500 }, (_, i) => ({ title: "Тест №" + (i + 1) }));
+  rows[499] = { title: "Архив", status: "archived", bucket: "backlog" };
+  await page.addInitScript(installOrca, { rows, pin: "p", boardTree: true, workspace: true,
+    theme: width === 320 ? "light" : "dark" });
+  await page.goto(origin);
+  const count = n => page.waitForFunction(n => document.querySelectorAll("[data-task-row]").length === n, n);
+  const row = id => page.locator('[data-task-row="' + id + '"]');
+  const tree = button(page, "С этим деревом: подтверждённые связи");
+  const favorites = button(page, "Избранное: закреплённые вручную");
+  const recent = button(page, "Недавние: последние открытые карточки");
+  const reset = button(page, "Сбросить быстрые фильтры");
+  await count(499);
+  assert.deepEqual(await page.evaluate(() => window.fixture.views.p.recent), []);
+  await button(page, "Все").click();
+  await count(500);
+  await row("t500").waitFor();
+  await tree.click();
+  await count(1);
+  await row("t2").waitFor();
+  assert.equal(await page.evaluate(() => window.fixture.reverseReads), 1);
+  await row("t2").click();
+  await button(page, "Добавить в избранное").click();
+  await button(page, "Убрать из избранного").waitFor();
+  await button(page, "К списку задач").click();
+  await favorites.click();
+  await count(1);
+  assert.deepEqual(await page.evaluate(() => window.fixture.views.p.recent), ["t2"]);
+  await button(page, "Поиск задач").click();
+  await page.getByRole("searchbox").fill("APP-2");
+  await button(page, "Сохранить выборку").click();
+  await page.getByRole("textbox", { name: "Название выборки" }).fill("Проверить");
+  await button(page, "Сохранить").click();
+  const view = button(page, "Проверить");
+  await view.waitFor();
+  assert.equal(await page.evaluate(() => window.fixture.reverseReads), 1);
+  await capture(page, "board_view");
+  await button(page, "Управление выборками").click();
+  await button(page, "По умолчанию Проверить").click();
+  await page.waitForFunction(() => window.fixture.views.p.defaultId !== "");
+  await page.reload();
+  await view.waitFor();
+  await count(1);
+  assert.equal(await favorites.getAttribute("aria-pressed"), "true");
+  assert.equal(await page.getByRole("searchbox").count(), 0);
+  await view.click();
+  await count(500);
+  await view.click();
+  await count(1);
+  await reset.click();
+  await count(111);
+  await tree.click();
+  await count(1);
+  await page.evaluate(() => window.fixture.focus("confirmed"));
+  await count(111);
+  assert.equal(await tree.isDisabled(), true);
+  await recent.click();
+  await count(1);
+  await page.evaluate(() => window.fixture.changeBoard());
+  await favorites.click();
+  await row("t2").waitFor();
+  await button(page, "Фильтры").click();
+  await capture(page, "board_filters");
+  assert.ok(await page.locator(".task-pane").evaluate(el => el.scrollWidth <= el.clientWidth));
+  await button(page, "Сбросить всё").click();
+  await count(500);
+  await page.evaluate(() => { window.fixture.deny = "t3"; });
+  await row("t3").click();
+  await page.getByText("Карточка недоступна.").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.fixture.views.p.recent), ["t2"]);
+  await button(page, "К списку задач").click();
+  await row("t2").click();
+  await button(page, "Убрать из избранного").waitFor();
+  await page.evaluate(() => window.fixture.staleBoard());
+  await button(page, "Убрать из избранного").click();
+  if (width === 320) await button(page, "К списку задач").click();
+  await page.getByText(/Выборки изменились/).waitFor();
+  assert.equal(await page.evaluate(() => window.fixture.boardWrites.filter(kind => kind === "favorite").length), 1);
+  assert.deepEqual(await page.evaluate(() => [window.fixture.trees, window.fixture.sent, window.fixture.unexpected]), [[], [], []]);
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
+  for (const changeMine of [false, true]) await checkDeferredTreeReset(browser, changeMine);
+  await checkViewDelays(browser);
+  await checkConcurrentViews(browser);
+  await checkViewNavigation(browser);
+  for (const width of [320, 1180]) await checkBoardViews(browser, width);
   await checkLinkNavigation(browser);
   for (const width of [320, 1180]) await checkTreeLinks(browser, width);
   await checkUnconfirmedNavigation(browser);

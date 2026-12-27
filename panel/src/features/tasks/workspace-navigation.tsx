@@ -52,9 +52,12 @@ function Question({ prompt, answer, saving }: {
 export function useWorkspaceNavigation(
   projects: ProjectRef[],
   current: string,
+  busy: boolean,
   blocked: boolean,
   navigate: (id: string, signal: AbortSignal) => Promise<void>,
 ) {
+  const trackingTree = useRef(false);
+  const [focus, setFocus] = useState<FocusSnapshot | null>();
   const [prefs, setPrefs] = useState<WorkflowPreferences>();
   const [prompt, setPrompt] = useState<Prompt>();
   const [warning, setWarning] = useState("");
@@ -66,6 +69,7 @@ export function useWorkspaceNavigation(
   const answerOnce = useRef<{ choiceKey: string; follow: boolean } | undefined>(undefined);
   const invalidate = useCallback(() => {
     pending.current?.abort();
+    setFocus(undefined);
     setPrompt(undefined);
     setGeneration(value => value + 1);
   }, []);
@@ -90,19 +94,29 @@ export function useWorkspaceNavigation(
       const settings = await request("workflowPreferences", undefined, { signal });
       if (signal.aborted) return;
       setPrefs(settings);
+      if (busy) return;
+      if (blocked && !trackingTree.current) {
+        setFocus(null);
+        return;
+      }
       if (settings.pin && !projects.some(project => project.id === settings.pin)) {
+        setFocus(null);
         setWarning("Закреплённый проект недоступен. Открепите его или обновите список.");
         return;
       }
-      if (blocked || !projects.length) return;
-      if (settings.pin) {
-        if (settings.pin !== current) await navigate(settings.pin, signal);
+      if (!projects.length) return;
+      if (settings.pin && settings.pin !== current) {
+        setFocus(null);
+        if (!blocked) await navigate(settings.pin, signal);
         return;
       }
       const snapshot: FocusSnapshot = await request("workspaceContext", undefined, { signal, timeoutMs: 110000 });
       if (signal.aborted || (epoch.current !== undefined && epoch.current > snapshot.focusEpoch)) return;
       epoch.current = snapshot.focusEpoch;
-      if (current && snapshot.manualProjectId === current) return;
+      trackingTree.current = !!snapshot.tree;
+      // Opening and closing a form rechecks navigation but need not repeat the same reverse lookup.
+      setFocus(previous => previous?.revision === snapshot.revision ? previous : snapshot);
+      if (blocked || settings.pin || (current && snapshot.manualProjectId === current)) return;
       const { match, revision } = snapshot;
       if (match.kind === "ambiguous") {
         setWarning("Подходят несколько проектов. Выберите проект вручную.");
@@ -125,10 +139,13 @@ export function useWorkspaceNavigation(
     }
 
     if (!saving) void read().catch((cause) => {
-      if (!signal.aborted) setWarning(describeError(cause, "Проект можно выбрать вручную."));
+      if (!signal.aborted) {
+        setFocus(null);
+        setWarning(describeError(cause, "Проект можно выбрать вручную."));
+      }
     });
     return () => controller.abort();
-  }, [projects, current, generation, blocked, navigate, saving]);
+  }, [projects, current, generation, busy, blocked, navigate, saving]);
 
   async function save(change: WorkflowChange | (() => Promise<unknown>)) {
     if (!prefs || saving) return;
@@ -163,6 +180,10 @@ export function useWorkspaceNavigation(
   }
 
   return {
+    tree: focus === undefined ? undefined :
+      focus?.complete && focus.match.kind === "confirmed" && focus.match.kaneoId === current &&
+      focus.tree?.environment === "local" && focus.tree.hostId === "local" &&
+      focus.match.orcaId === focus.tree.projectId ? focus.tree : null,
     manual() {
       setError("");
       invalidate();
