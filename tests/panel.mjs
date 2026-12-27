@@ -899,10 +899,23 @@ async function checkConcurrentViews(browser) {
   });
   await tree.and(page.locator(":disabled")).waitFor();
   assert.equal(await page.evaluate(() => window.fixture.views.p.query.quick), "activeTree");
+  await button(page, "Поиск задач").click();
+  const search = page.getByRole("searchbox");
+  await search.fill("APP-2");
+  const mine = button(page, "Мои задачи");
+  await mine.click();
+  await page.waitForFunction(() => window.fixture.views.p.query.mine);
+  assert.equal(await page.evaluate(() => window.fixture.views.p.query.quick), "activeTree");
   await page.evaluate(() => {
     window.fixture.treeWarning = "";
     window.fixture.notifyLinks();
   });
+  await tree.and(page.locator(":enabled")).waitFor();
+  assert.equal(await tree.getAttribute("aria-pressed"), "true");
+  assert.equal(await mine.getAttribute("aria-pressed"), "true");
+  assert.equal(await search.inputValue(), "APP-2");
+  await mine.click();
+  await search.fill("");
   await page.getByRole("heading", { name: "Разобрать отзывы" }).waitFor();
   assert.equal(await tree.getAttribute("aria-pressed"), "true");
   await page.evaluate(() => {

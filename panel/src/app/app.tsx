@@ -392,6 +392,8 @@ function TaskDesk({
       : undefined;
   const taskId = detailDismissed ? "" : selected || task?.id || "";
   const trackEditor = useCallback((active: boolean) => {
+    // Keep an implicitly displayed card stable when a background filter update changes the first row.
+    if (active && taskId) setSelected(taskId);
     setEditing(active);
     onEditor(active ? { projectId, taskId } : undefined);
   }, [onEditor, projectId, taskId]);

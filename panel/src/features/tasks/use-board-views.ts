@@ -172,17 +172,18 @@ export function useBoardViews(connectionId: string, projectId: string, focus: Tr
     return result;
   }, [accept, read]);
 
-  const query = withTree(selection.query, tree);
+  // Only loss of focus clears the selection. The row filter ignores temporarily unavailable links.
+  const available = focus === null ? null : tree ?? undefined;
+  const query = withTree(selection.query, available);
   useLayoutEffect(() => {
-    // Incomplete link reads suspend the filter. Only a lost workspace focus can clear it.
-    if (focus !== null || query === selection.query) return;
+    if (query === selection.query) return;
     setSelection({ ...selection, query });
     // Clear the last ad hoc tree filter, leaving named views and other conditions intact.
     if (!selection.activeId) void save("clearTree");
-  }, [focus, query, selection, save]);
+  }, [query, selection, save]);
 
   function choose(next: ReturnType<typeof empty>) {
-    const normalized = withTree(next.query, tree);
+    const normalized = withTree(next.query, available);
     const state = session.current;
     if (state && !state.initialized) {
       // The toolbar stays usable during a failed initial read. Keep only the user's edits.
