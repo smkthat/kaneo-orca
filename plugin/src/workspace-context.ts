@@ -9,7 +9,7 @@ type Workspaces = HostResult<'workspace.list'>['workspaces']
 type Repositories = HostResult<'project.list'>['projects']
 
 /** Ignore folders, remote copies, truncated lists and colliding workspace selectors. */
-export function identifyLocal(id: string, workspaces: Workspaces, repos: Repositories, inventory: Inventory): TreeRef | null {
+function verifiedLocal(id: string, workspaces: Workspaces, repos: Repositories, inventory: Inventory) {
   if (!id || !inventory.complete) return null
   const matches = workspaces.filter(row => row.id === id)
   const workspace = matches[0]
@@ -27,7 +27,12 @@ export function identifyLocal(id: string, workspaces: Workspaces, repos: Reposit
   const groups = inventory.projects.filter(row => Array.isArray(row.sourceRepoIds) && row.sourceRepoIds.includes(tree.repoId))
   if (groups.length !== 1 || groups[0].kind !== 'git' || typeof tree.projectId !== 'string' ||
       !tree.projectId || groups[0].id !== tree.projectId) return null
-  return { id: tree.id, projectId: tree.projectId, environment: 'local', hostId: 'local' }
+  const ref: TreeRef = { id: tree.id, projectId: tree.projectId, environment: 'local', hostId: 'local' }
+  return { ref, branch: typeof tree.branch === 'string' ? tree.branch : '' }
+}
+
+export function identifyLocal(id: string, workspaces: Workspaces, repos: Repositories, inventory: Inventory) {
+  return verifiedLocal(id, workspaces, repos, inventory)?.ref ?? null
 }
 
 /** A unique name can only propose a new pair. It never replaces a saved ID. */
@@ -57,7 +62,7 @@ export function resolveProject(input: {
 }
 
 /** Track changes synchronously so even A → B → A invalidates the first A. */
-export function createFocus(orca: OrcaWorkerApi, inventory: typeof localInventory) {
+export function createFocus(orca: OrcaWorkerApi, inventory: typeof localInventory, changed?: () => void) {
   let epoch = 0
   let last: string | null | undefined
   let verified: string | null | undefined
@@ -80,6 +85,7 @@ export function createFocus(orca: OrcaWorkerApi, inventory: typeof localInventor
     pending = new AbortController()
     epoch++
     orca.panels.post('workflow.changed', { focusEpoch: epoch })
+    changed?.()
   }
 
   const supported = orca.grantedCapabilities?.includes('workspace:read') &&
@@ -100,7 +106,7 @@ export function createFocus(orca: OrcaWorkerApi, inventory: typeof localInventor
   /** Treat the event as an invalidation and always verify the live selection. */
   async function read(request: AbortSignal) {
     let signal = AbortSignal.any([request, pending.signal])
-    const empty = () => ({ tree: null, groups: [], focusEpoch: epoch, complete: false })
+    const empty = () => ({ tree: null, branch: '', groups: [], focusEpoch: epoch, complete: false })
     if (!supported) return empty()
     const context = () => orca.host.call('workspace.readContext', undefined, { signal })
     try {
@@ -125,13 +131,13 @@ export function createFocus(orca: OrcaWorkerApi, inventory: typeof localInventor
       }
       signal.throwIfAborted()
       if (workspaces.truncated || repos.truncated) return empty()
-      const tree = identifyLocal(id, workspaces.workspaces, repos.projects, cli)
-      return { tree, groups: cli.projects, focusEpoch: epoch, complete: !!tree }
+      const match = verifiedLocal(id, workspaces.workspaces, repos.projects, cli)
+      return { tree: match?.ref ?? null, branch: match?.branch ?? '', groups: cli.projects, focusEpoch: epoch, complete: !!match }
     } catch {
       signal.throwIfAborted()
       return empty()
     }
   }
 
-  return { read, epoch: () => epoch, selectionEpoch: () => selectionEpoch }
+  return { read, signal: () => pending.signal, epoch: () => epoch, selectionEpoch: () => selectionEpoch }
 }

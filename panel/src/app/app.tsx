@@ -6,7 +6,10 @@ import type {
   TaskColumn,
   TaskRelation,
   TaskRow,
+  TaskSelection,
 } from "../../../plugin/src/protocol";
+import { TreeNavigation } from "../features/tasks/tree-navigation";
+import { useNavigation } from "../integration/orca/use-navigation";
 import { useWorkspaceNavigation } from "../features/tasks/workspace-navigation";
 import { clearTaskDrafts, usePendingActions } from "../features/chat/task-drafts";
 import { readBoard, readRelations } from "../integration/orca/board";
@@ -34,7 +37,9 @@ function subscribeWidth(notify: () => void) {
 export function App() {
   const [connection, setConnection] = useState<PanelState>();
   const [error, setError] = useState("");
-  const [settings, setSettings] = useState(false);
+  const [settings, setSettings] = useState<"connection" | "links">();
+  const { offer, close } = useNavigation(connection?.connected && !settings ? connection.connectionId : "");
+  const [editor, setEditor] = useState<TaskSelection>();
   const [revision, setRevision] = useState(0);
   const [linkRevision, setLinkRevision] = useState(0);
   const pendingEdit = useRef(false);
@@ -44,7 +49,7 @@ export function App() {
   function receive(next: PanelState) {
     clearTaskDrafts();
     setConnection(next);
-    setSettings(!next.connected);
+    setSettings(next.connected ? undefined : "connection");
     setRevision((value) => value + 1);
   }
 
@@ -102,9 +107,10 @@ export function App() {
           {settings && (
             <Settings
               key={revision}
+              initialTab={settings}
               connection={connection}
               onBack={() => {
-                setSettings(false);
+                setSettings(undefined);
                 requestAnimationFrame(() =>
                   document
                     .querySelector<HTMLButtonElement>('.task-pane [aria-label="Настройки"]')
@@ -116,19 +122,30 @@ export function App() {
             />
           )}
           {connection.connected && (
-            <div className={settings ? "hidden" : "flex min-h-0 flex-1"}>
+            <div inert={!!offer} className={settings ? "hidden" : "flex min-h-0 flex-1"}>
               <TaskDesk
                 key={revision}
-                settingsOpen={settings}
+                settingsOpen={!!settings || !!offer}
+                onEditor={setEditor}
                 initialProject={connection.projectId}
                 connectionId={connection.connectionId}
                 linkRevision={linkRevision}
                 draftScope={connection.themeScope || "default"}
                 appearance={appearance}
                 account={connection.account}
-                onSettings={() => setSettings(true)}
+                onSettings={() => setSettings("connection")}
               />
             </div>
+          )}
+          {offer && (
+            <TreeNavigation
+              key={offer.id}
+              offer={offer}
+              editor={editor}
+              draftScope={connection.themeScope || "default"}
+              onBack={close}
+              onSetup={() => { close(); setSettings("links"); }}
+            />
           )}
         </>
       )}
@@ -144,6 +161,7 @@ const backlog: TaskColumn[] = [
 
 function TaskDesk({
   settingsOpen,
+  onEditor,
   initialProject,
   connectionId,
   linkRevision,
@@ -153,6 +171,7 @@ function TaskDesk({
   onSettings,
 }: {
   settingsOpen: boolean;
+  onEditor: (task?: TaskSelection) => void;
   initialProject: string;
   connectionId: string;
   linkRevision: number;
@@ -373,6 +392,10 @@ function TaskDesk({
       ? visible[0]
       : undefined;
   const taskId = detailDismissed ? "" : selected || task?.id || "";
+  const trackEditor = useCallback((active: boolean) => {
+    setEditing(active);
+    onEditor(active ? { projectId, taskId } : undefined);
+  }, [onEditor, projectId, taskId]);
   const detailOpen = openingLinkedTask || (mobileDetail && !!taskId);
   const message = [
     views.error,
@@ -464,7 +487,7 @@ function TaskDesk({
         catalog={catalog}
         rows={rows}
         columns={[...columns, ...backlog]}
-        onEditing={setEditing}
+        onEditing={trackEditor}
         onOpenTask={openLinkedTask}
         favorite={board?.pinned.includes(taskId) ?? false}
         onFavorite={board ? () => views.favorite(taskId) : undefined}

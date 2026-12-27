@@ -11,6 +11,13 @@
   "pluginApi": 1,
   "main": "src/worker.ts",
   "contributes": {
+    "commands": [
+      { "id": "kaneo.primary", "title": "Открыть основную задачу", "when": "workspace" },
+      { "id": "kaneo.links", "title": "Связанные задачи", "when": "workspace" }
+    ],
+    "statusBarItems": [
+      { "id": "active-tree", "text": "Kaneo", "icon": "blocks", "tooltip": "Связанные задачи", "command": "kaneo.links" }
+    ],
     "events": [{ "on": "workspace.changed" }],
     "panels": [
       {

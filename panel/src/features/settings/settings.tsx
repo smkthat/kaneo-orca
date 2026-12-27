@@ -23,11 +23,13 @@ const compactInput = "h-7 [&_[data-slot=input]]:h-full [&_[data-slot=input]]:tex
 const settingsContent = "mx-auto w-full min-w-0 max-w-xl px-3 py-3 sm:px-4";
 
 export function Settings({
+  initialTab,
   connection,
   onBack,
   onConnection,
   onLinksChanged,
 }: {
+  initialTab: "connection" | "links";
   connection: PanelState;
   onBack: () => void;
   onConnection: (action: () => Promise<PanelState>) => Promise<void>;
@@ -64,7 +66,7 @@ export function Settings({
   return (
     <section aria-label="Настройки" className="panel-scroll flex-1 text-[13px]">
       <Tabs
-        defaultValue="connection"
+        defaultValue={initialTab}
         className="gap-0 [&_[data-slot=label]]:text-xs [&_[role=status]]:text-xs"
       >
         <header className="sticky top-0 z-10 bg-background">

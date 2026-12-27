@@ -9,6 +9,7 @@ import { preferences, revision, samePair, savePreference } from './workflow-pref
 
 type Connection = { connectionId: string }
 type Services<C extends Connection> = {
+  changed?(): void
   connection(): Promise<C>
   account(config: C): string
   serialize<T>(action: () => Promise<T>): Promise<T>
@@ -21,9 +22,10 @@ const stale = 'Контекст изменился. Обновите списо�
 /** Keep the 0.3.0 secret format readable on rollback. An empty pattern inherits Kaneo. */
 export function registerTaskWorkflow<C extends Connection>(orca: OrcaWorkerApi, cli: typeof hostCli, services: Services<C>) {
   const { connection, account, serialize, projects } = services
-  const focus = createFocus(orca, cli.localInventory)
+  const focus = createFocus(orca, cli.localInventory, services.changed)
   const dismissed = new Set<string>()
   let linksVersion = 0
+  let mapping = new AbortController()
   let manual: { connectionId: string; epoch: number; projectId: string } | undefined
 
   /** Keep a manual override alive across panel mounts within this worker session. */
@@ -47,6 +49,9 @@ export function registerTaskWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
   async function save(config: C, links: ProjectLink[]) {
     await orca.secrets.set(key(config), JSON.stringify(links))
     linksVersion++
+    mapping.abort()
+    mapping = new AbortController()
+    services.changed?.()
     notify()
     return catalog(config, links)
   }
@@ -99,7 +104,7 @@ export function registerTaskWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
   }))
 
   /** Revalidate a proposal against fresh catalogs and the same focus before accepting it. */
-  async function snapshot(config: C, signal: AbortSignal, refresh: boolean): Promise<FocusSnapshot> {
+  async function snapshot(config: C, signal: AbortSignal, refresh: boolean, navigation = false): Promise<FocusSnapshot & { branch?: string }> {
     const version = linksVersion
     const [active, saved, settings] = await Promise.all([focus.read(signal), linksFor(config), prefs(config)])
     let complete = active.complete
@@ -121,6 +126,7 @@ export function registerTaskWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     // Only opaque identifiers cross the bridge. CLI tree IDs can contain local paths.
     return {
       selectionEpoch, manualProjectId,
+      ...(navigation ? { branch: active.branch } : {}),
       tree: tree && { ...tree, id: revision(tree.id) }, match, complete, focusEpoch: active.focusEpoch,
       revision: revision(saved.revision, settings.revision, active.focusEpoch, tree, match, complete,
         entries.find(project => 'kaneoId' in match && project.id === match.kaneoId)?.name),
@@ -151,5 +157,6 @@ export function registerTaskWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     return saved
   }))
 
-  return { linksFor, rememberManual, selectionEpoch: focus.selectionEpoch }
+  const navigationSignal = (signal: AbortSignal) => AbortSignal.any([signal, focus.signal(), mapping.signal])
+  return { snapshot, navigationSignal, epoch: focus.epoch, linksFor, rememberManual, selectionEpoch: focus.selectionEpoch }
 }

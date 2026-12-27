@@ -68,6 +68,19 @@ export function installOrca({ partial = false, rows, delayViews = false, boardTr
   }
   const fixture = {
     manual: [],
+    navigations: [],
+    actions: [],
+    showNavigation(mode, accept = true) {
+      const entry = (projectId, taskId, key, primary) => ({ projectId, taskId, key, title: "", primary });
+      const entries = mode === "search" || mode === "setup" || mode === "migrate" ? []
+        : [entry("q", "t2", "PLAN-2", true), entry("p", "t1", "APP-1", false)];
+      const target = { connectionId: fixture.connectionId, projectId: "q", branch: "feat/APP-2", entries,
+        focus: "a", revision: "links", tree: { id: "tree", hostId: "local", environment: "local", projectId: "repo" }, mode };
+      fixture.navigation = { id: String(fixture.navigations.length + 1), intent: "links", target };
+      fixture.allow = accept;
+      fixture.offer = fixture.navigation;
+      emit("navigation.probe", {});
+    },
     delayViews, connectionId: "a",
     reconnect() {
       fixture.connectionId = "b";
@@ -149,6 +162,44 @@ export function installOrca({ partial = false, rows, delayViews = false, boardTr
               webUrl: "https://demo.invalid",
               projectId: project.id,
             };
+          case "navigationReady": {
+            const offer = fixture.offer;
+            fixture.offer = null;
+            if (offer?.target.mode === "list") {
+              const first = structuredClone(offer);
+              fixture.nextNavigation = { ...first.target, entries: first.target.entries.splice(1) };
+              first.target.cursor = "more";
+              return first;
+            }
+            return structuredClone(offer ?? null);
+          }
+          case "navigationPage": {
+            const next = fixture.nextNavigation;
+            if (input.cursor !== "more" || !next || input.connectionId !== next.connectionId ||
+                input.focus !== next.focus || input.revision !== next.revision) throw new Error("Invalid cursor");
+            fixture.nextNavigation = undefined;
+            return next;
+          }
+          case "navigationAccept":
+            if (fixture.nextNavigation) throw new Error("Incomplete navigation");
+            fixture.navigations.push(input.id);
+            return { accepted: fixture.allow && input.id === fixture.navigation.id };
+          case "navigationRefresh": {
+            const { target } = fixture.navigation;
+            if (target.mode === "migrate") target.mode = "search";
+            return structuredClone(target);
+          }
+          case "navigationEdit": {
+            fixture.actions.push(input);
+            const { target } = fixture.navigation;
+            if (input.kind === "primary") {
+              for (const row of target.entries) row.primary = row.projectId === input.projectId && row.taskId === input.taskId;
+            } else {
+              target.mode = "card";
+              target.entries = [{ projectId: input.projectId, taskId: input.taskId, primary: true, key: "PLAN-2", title: "" }];
+            }
+            return structuredClone(target);
+          }
           case "boardViews":
             if (fixture.delayViews) {
               fixture.delayViews = false;
@@ -286,6 +337,11 @@ export function installOrca({ partial = false, rows, delayViews = false, boardTr
               if (name === "unlinkTaskTree") {
                 edges.splice(index, 1);
               } else {
+                if (fixture.navigation) {
+                  const { target } = fixture.navigation;
+                  target.revision += "1";
+                  for (const row of target.entries) row.primary = row.projectId === input.projectId && row.taskId === input.taskId;
+                }
                 edges[index].edge.primary = true;
                 edges[index].edge.unresolved = false;
               }

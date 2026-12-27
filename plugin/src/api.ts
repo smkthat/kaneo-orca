@@ -95,7 +95,7 @@ const httpMessages: Record<number, string> = {
   429: 'Слишком много запросов к Kaneo. Повторите позже (429).',
 }
 
-class KaneoHttpError extends Error {
+export class KaneoHttpError extends Error {
   readonly status: number
   constructor(status: number) {
     super(httpMessages[status] ?? 'Ошибка API Kaneo (HTTP ' + status + ').')

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { knownWorktrees, worktreeArgs } from "../plugin/src/chat.ts";
-import { cliCommand, cliFailure, parseCliResponse } from "../plugin/src/orca-cli.ts";
+import { openKaneoPanel, cliCommand, cliFailure, parseCliResponse } from "../plugin/src/orca-cli.ts";
 import { chatReceipt, replayOnce, worktreeReceipt } from "../plugin/src/orca-receipts.ts";
 import { availability, treeIdentity } from "../plugin/src/tree-links.ts";
 
@@ -311,4 +311,21 @@ test("после потери ответа разрешено только чт�
     }),
     create,
   );
+});
+
+test("opening the local panel checks the returned plugin key and never retries a failed CLI", async () => {
+  const calls = [];
+  const run = async args => {
+    calls.push(args);
+    return { ok: true, result: { pluginKey: "local.kaneo", kind: "panel", panelId: "kaneo" } };
+  };
+  await openKaneoPanel(new AbortController().signal, run);
+  assert.deepEqual(calls, [["plugin", "open", "local.kaneo", "--panel", "kaneo"]]);
+  await assert.rejects(openKaneoPanel(new AbortController().signal, async () => ({ ok: true })));
+  await assert.rejects(openKaneoPanel(new AbortController().signal, async () => {
+    calls.push("missing");
+    throw new Error("ENOENT");
+  }));
+  await assert.rejects(openKaneoPanel(AbortSignal.abort(), run));
+  assert.equal(calls.length, 2);
 });

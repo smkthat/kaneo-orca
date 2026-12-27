@@ -1,6 +1,7 @@
 import { localDeadline } from "./task-filters";
 import { CalendarDays, GitBranch, MessageSquareShare, Tag } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
 import { propertyChipClass } from "@/components/custom-fields/property-chip-class";
 import { cn } from "@/lib/cn";
 import type { TaskCard, TaskColumn, TaskRow } from "../../../../plugin/src/protocol";
@@ -40,6 +41,7 @@ export function TaskDetail({
   columns,
   rows,
   onEditing,
+  onReturnToEditor,
   onOpenTask,
   favorite,
   onFavorite,
@@ -57,6 +59,7 @@ export function TaskDetail({
   columns: TaskColumn[];
   rows: TaskRow[];
   onEditing: (active: boolean) => void;
+  onReturnToEditor?: () => void;
   onOpenTask: (projectId: string, taskId: string) => boolean;
   favorite: boolean;
   onFavorite?: () => void;
@@ -277,7 +280,9 @@ export function TaskDetail({
               }
             }}
             onExternal={open}
-            actions={
+            actions={onReturnToEditor ? (
+              <Button size="sm" variant="outline" onClick={onReturnToEditor}>Вернуться к открытой форме</Button>
+            ) : (
               <div className="grid grid-cols-1 gap-2">
                 {action ? (
                   <div ref={formArea} tabIndex={-1} className="min-w-0 outline-none">
@@ -332,7 +337,7 @@ export function TaskDetail({
                 )}
                 {feedback && feedback !== pendingMessage?.notice && <Status>{feedback}</Status>}
               </div>
-            }
+            )}
           />
         </div>
       )}

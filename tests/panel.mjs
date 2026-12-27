@@ -1029,8 +1029,138 @@ async function checkBoardViews(browser, width) {
   await page.close();
 }
 
+async function checkActiveNavigation(browser, width, theme) {
+  const page = await browser.newPage({ viewport: { width, height: 900 }, reducedMotion: "reduce" });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.route("**/*", servePanel);
+  await page.addInitScript(installOrca, { workspace: true, pin: "p", theme });
+  await page.goto(origin);
+  const show = mode => page.evaluate(mode => window.fixture.showNavigation(mode), mode);
+  const back = button(page, "Вернуться к доске");
+  const overlay = page.getByRole("region", { name: "Задачи активного дерева" });
+  await button(page, "Мои задачи").click();
+  await openTask(page, "Проверить сборку");
+  await button(page, "Отправить в чат").click();
+  await page.getByRole("combobox", { name: "Чат Orca" }).click();
+  await page.getByRole("option", { name: "Ведение проекта" }).click();
+  const prompt = page.getByRole("textbox", { name: "Что сделать по задаче?" });
+  await prompt.fill("Черновик");
+  const pane = page.getByRole("region", { name: "Карточка задачи" });
+  const scroll = await pane.evaluate(node => (node.scrollTop = Math.min(87, node.scrollHeight - node.clientHeight)));
+  await show("card");
+  await overlay.getByRole("heading", { name: "Разобрать отзывы" }).waitFor();
+  await button(overlay, "Добавить в избранное").click();
+  await button(overlay, "Убрать из избранного").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.fixture.views.q.pinned), ["t2"]);
+  await back.click();
+  await prompt.and(page.locator(":focus")).waitFor();
+  assert.equal(await prompt.inputValue(), "Черновик");
+  assert.equal(await pane.evaluate(node => node.scrollTop), scroll);
+  await page.evaluate(() => { window.fixture.repoAvailable = true; });
+  await page.getByText(/Сервис \/ Ведение проекта/).waitFor();
+  await button(page, "Отмена").click();
+  await button(page, "Создать рабочее дерево").click();
+  await button(page, "Дополнительно").click();
+  const branch = page.getByRole("textbox", { name: "Новая ветка" });
+  await branch.fill("feature/untouched");
+  const host = page.getByRole("combobox", { name: "Запустить на" });
+  await host.getByText("Локальный компьютер").waitFor();
+  await show("list");
+  await button(overlay, "Открыть PLAN-2").waitFor();
+  assert.ok(await overlay.evaluate(node => node.scrollWidth <= node.clientWidth));
+  await capture(page, "tree_navigation");
+  await button(overlay, "Сделать основной APP-1").click();
+  await button(overlay, "Сделать основной PLAN-2").waitFor();
+  await button(overlay, "Открыть PLAN-2").click();
+  await overlay.getByRole("heading", { name: "Разобрать отзывы" }).waitFor();
+  await back.click();
+  assert.equal(await branch.inputValue(), "feature/untouched");
+  await host.getByText("Локальный компьютер").waitFor();
+  await button(page, "Отмена").click();
+  await button(page, "К списку задач").click();
+  await page.evaluate(() => window.fixture.changeLinks([{
+    id: "edge-1", environment: "local", tree: { id: "tree", environment: "local", hostId: "local", projectId: "repo" },
+    branch: "feat/APP-2", primary: false, unresolved: false, status: "available", replacements: [],
+  }]));
+  await show("list");
+  await button(overlay, "Открыть APP-1").click();
+  const star = overlay.getByRole("button", { name: /^Назначить основной/ });
+  await star.click();
+  await star.waitFor({ state: "hidden" });
+  await button(overlay, "К списку задач").click();
+  await button(overlay, "Сделать основной PLAN-2").waitFor();
+  await button(overlay, "Открыть PLAN-2").click();
+  await overlay.getByRole("heading", { name: "Разобрать отзывы" }).waitFor();
+  await back.click();
+  await show("migrate");
+  const search = overlay.getByRole("searchbox", { name: "Поиск по ключу или названию" });
+  await search.waitFor();
+  assert.ok(await overlay.evaluate(node => node.scrollWidth <= node.clientWidth));
+  await capture(page, "tree_search");
+  await search.fill("APP-2");
+  await search.press("ArrowDown");
+  await button(overlay, "Выбрать APP-2").and(page.locator(":focus")).press("Enter");
+  await button(overlay, "Подтвердить привязку").press("Escape");
+  await button(overlay, "Выбрать APP-2").and(page.locator(":focus")).waitFor();
+  assert.equal(await page.evaluate(() => window.fixture.actions.length), 1);
+  await button(overlay, "Выбрать APP-2").click();
+  await button(overlay, "Подтвердить привязку").click();
+  await overlay.getByRole("heading", { name: "Разобрать отзывы" }).waitFor();
+  await back.click();
+  assert.equal(await button(page, "Мои задачи").getAttribute("aria-pressed"), "true");
+  await page.evaluate(() => window.fixture.showNavigation("card", false));
+  await page.waitForFunction(() => window.fixture.navigations.length === 5);
+  assert.equal(await overlay.count(), 0);
+  assert.deepEqual(await page.evaluate(() => [window.fixture.sent, window.fixture.trees]), [[], []]);
+
+  // One explicit simulated send has an unknown outcome. Navigation must not clear it or retry.
+  await openTask(page, "Проверить сборку");
+  await button(page, "Отправить в чат").click();
+  await page.getByRole("combobox", { name: "Чат Orca" }).click();
+  await page.getByRole("option", { name: "Ведение проекта" }).click();
+  await prompt.fill("Проверить приём");
+  await page.evaluate(() => { window.fixture.unknown = true; });
+  const send = button(page, "Отправить");
+  await send.click();
+  const warning = page.getByText("Проверьте чат в Orca.");
+  await warning.waitFor();
+  await show("card");
+  await overlay.getByRole("heading", { name: "Разобрать отзывы" }).waitFor();
+  await back.click();
+  await warning.waitFor();
+  assert.ok(await send.isDisabled());
+  assert.equal(await prompt.inputValue(), "Проверить приём");
+  assert.equal(await page.evaluate(() => window.fixture.sent.length), 1);
+
+  // The same task must not expose a second editor capable of clearing the suspended warning.
+  await show("list");
+  await button(overlay, "Открыть APP-1").click();
+  await overlay.getByRole("heading", { name: "Проверить сборку" }).waitFor();
+  assert.equal(await button(overlay, "Отправить в чат").count(), 0);
+  await button(overlay, "Вернуться к открытой форме").click();
+  await warning.waitFor();
+  assert.ok(await send.isDisabled());
+  assert.equal(await prompt.inputValue(), "Проверить приём");
+  await page.getByText(/Сервис \/ Ведение проекта/).waitFor();
+
+  await show("setup");
+  await button(page, "Настроить привязку проекта").click();
+  await button(page, "Добавить привязку").waitFor();
+  assert.deepEqual(await page.evaluate(() => [
+    window.fixture.preferences.pin, window.fixture.manual, window.fixture.sent.length, window.fixture.trees,
+    window.fixture.actions.map(row => row.kind), window.fixture.unexpected,
+  ]), ["p", [], 1, [], ["primary", "link"], []]);
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
+  for (const width of [320, 390, 1100, 1180]) {
+    for (const theme of ["light", "dark"]) await checkActiveNavigation(browser, width, theme);
+  }
   for (const changeMine of [false, true]) await checkDeferredTreeReset(browser, changeMine);
   await checkViewDelays(browser);
   await checkConcurrentViews(browser);
