@@ -78,7 +78,6 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
   const pageScope = (config: C, task: TaskSelection) => revision(config.connectionId, task.projectId, task.taskId)
   const failedImports = new Set<string>()
   const checkedBoards = new Map<string, string>()
-  const boardStamp = (config: C, data: TreeIndex) => revision(config.connectionId, data.generation)
   const journal = creationJournal(storage)
   // Serialize the check and reservation across panels. Restarting cannot make a lost receipt safe to retry.
   const reserve = (config: C, task: TaskSelection, target: Omit<TreeRef, 'id'>) => serialize(async () => {
@@ -122,7 +121,7 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
           if (!await currentIndex(storage, scope, data)) return null
           if (!current()) return false
           if (result.changed) await saveIndex(storage, scope, data, signal)
-          return { ...result, stamp: boardStamp(config, data) }
+          return result
         })
       }
       const result = await attempt() ?? await attempt()
@@ -130,11 +129,12 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
       if (result === false) return
       if (!result) throw new Error(stale)
       const wasIncomplete = failedImports.has(key)
+      const firstCheck = result.complete && checkedBoards.get(key) !== config.connectionId
       if (result.complete) {
-        checkedBoards.set(key, result.stamp)
+        checkedBoards.set(key, config.connectionId)
         failedImports.delete(key)
       } else failedImports.add(key)
-      if (result.changed || result.complete === wasIncomplete) notify()
+      if (firstCheck || result.changed || result.complete === wasIncomplete) notify()
     } catch {
       signal.throwIfAborted()
       if (current() && !failedImports.has(key)) {
@@ -246,8 +246,9 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     const current = !partial && await currentIndex(storage, scope, data)
     const complete = current && covered
     // A verified board can be searched manually even if another project has unresolved links.
-    const canSearch = (projectId: string) => current && !complete && !pending && !restricted && visible.has(projectId) &&
-      !failedImports.has(scope + ':' + projectId) && checkedBoards.get(scope + ':' + projectId) === boardStamp(config, data) &&
+    const canSearch = (projectId: string) => current && !complete && !pending && !restricted &&
+      catalog.filter(project => project.id === projectId).length === 1 &&
+      !failedImports.has(scope + ':' + projectId) && checkedBoards.get(scope + ':' + projectId) === config.connectionId &&
       !Object.values(data.groups).some(group => !group.tree && group.tasks.some(task => task.projectId === projectId))
     signal.throwIfAborted()
     // A covered index can still contain links to projects the account can no longer read.
@@ -259,7 +260,9 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
 
   orca.panels.handle('linkedTasks', async (input, request) => {
     const signal = services.signal(request.signal)
-    return (await reverse(await connection(), input?.tree, signal)).links
+    const { links, canSearch } = await reverse(await connection(), input?.tree, signal)
+    // Keep global coverage conservative. Only the requested, checked board can use these rows.
+    return input.projectId && canSearch(input.projectId) ? { ...links, checkedProject: input.projectId } : links
   })
 
   orca.panels.handle('confirmTreeCheck', async (input, request) => {

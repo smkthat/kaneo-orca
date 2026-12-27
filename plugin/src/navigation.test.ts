@@ -221,21 +221,25 @@ test('an unidentified legacy key allows explicit search only after checking the 
   } finally { await app.close() }
 })
 
-test('an unresolved tree in another project allows warned search on a checked board', async () => {
+for (const project of ['p', 'q']) test('keeps verified search and filtering after importing ' + project + ' first', async () => {
   const app = await setup({ storage: {
     [treeKey(account, 'q', 't9')]: [{ id: 'absent', environment: 'local', branch: 'old' }],
   } })
   try {
     app.state.secondProject = true
     await app.worker.request('projects')
-    await app.worker.request('tasks', { projectId: 'q' })
     const first = await app.command()
     assert.equal(first.mode, 'migrate')
-    await app.worker.request('tasks', { projectId: 'p' })
+    await app.worker.request('tasks', { projectId: project })
+    await app.worker.request('tasks', { projectId: project === 'p' ? 'q' : 'p' })
     const target = await app.worker.request('navigationRefresh', { ...first, intent: 'links' })
     assert.equal(target.mode, 'search')
     assert.ok(target.warning)
     assert.equal((await app.worker.request('linkedTasks', { tree: first.tree })).complete, false)
+    const checked = await app.worker.request('linkedTasks', { tree: first.tree, projectId: 'p' })
+    assert.equal(checked.complete, false)
+    assert.equal(checked.checkedProject, 'p')
+    assert.equal((await app.worker.request('linkedTasks', { tree: first.tree, projectId: 'q' })).checkedProject, undefined)
     assert.notEqual(app.last()?.icon, 'add')
   } finally { await app.close() }
 })
@@ -251,6 +255,7 @@ test('a pending creation still blocks branch search after a successful import wi
     await app.worker.request('tasks', { projectId: 'p' })
     const target = await app.command()
     assert.equal(target.mode, 'migrate')
+    assert.equal((await app.worker.request('linkedTasks', { tree: target.tree, projectId: 'p' })).checkedProject, undefined)
     await assert.rejects(app.worker.request('navigationEdit', {
       ...target, projectId: 'p', taskId: 't8', kind: 'link',
     }))

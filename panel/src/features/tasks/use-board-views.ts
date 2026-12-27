@@ -36,10 +36,10 @@ export function useTreeTasks(projectId: string, tree: TreeRef | null | undefined
       pending = new AbortController();
       const { signal } = pending;
       setTasks(undefined);
-      void request("linkedTasks", { tree: target }, { signal })
+      void request("linkedTasks", { tree: target, projectId }, { signal })
         .then(result => {
           if (signal.aborted) return;
-          setTasks(result.complete
+          setTasks(result.complete || result.checkedProject === projectId
             ? result.tasks.filter(task => task.projectId === projectId).map(task => task.taskId)
             : null);
         })
@@ -72,7 +72,9 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
     setReadError("");
     if (!state.initialized) {
       const start = startupView(current);
-      setSelection({ ...start, query: { ...start.query, ...state.local } });
+      const query = { ...start.query, ...state.local };
+      const changed = query.text !== start.query.text || query.scope !== start.query.scope || query.mine !== start.query.mine;
+      setSelection({ activeId: changed ? "" : start.activeId, query });
       state.initialized = true;
     } else {
       setSelection(old => !old.activeId || current.views.some(v => v.id === old.activeId) ? old : { ...old, activeId: "" });

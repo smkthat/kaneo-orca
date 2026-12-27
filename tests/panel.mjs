@@ -883,6 +883,15 @@ async function checkConcurrentViews(browser) {
   await page.getByRole("heading", { name: "Разобрать отзывы" }).waitFor();
   assert.equal(await tree.getAttribute("aria-pressed"), "true");
   await page.evaluate(() => {
+    window.fixture.checkedProject = "p";
+    window.fixture.treeWarning = "Не проверен другой проект.";
+    window.fixture.notifyLinks();
+  });
+  await page.waitForFunction(() => window.fixture.reverseReads >= 2);
+  await page.getByRole("heading", { name: "Разобрать отзывы" }).waitFor();
+  assert.equal(await tree.getAttribute("aria-pressed"), "true");
+  assert.equal(await page.evaluate(() => window.fixture.views.p.query.quick), "activeTree");
+  await page.evaluate(() => {
     window.fixture.delayViews = true;
     window.fixture.changeBoard();
   });
@@ -1012,6 +1021,8 @@ async function checkReadRecovery(browser) {
   await page.evaluate(() => {
     const saved = JSON.parse(sessionStorage.getItem("views"));
     saved.p.query.mine = true;
+    saved.p.defaultId = "default";
+    saved.p.views = [{ id: "default", name: "Сохранённые условия", query: saved.p.query }];
     sessionStorage.setItem("views", JSON.stringify(saved));
   });
   for (const recovery of ["visit", "retry"]) {
@@ -1027,6 +1038,11 @@ async function checkReadRecovery(browser) {
     await error.waitFor({ state: "hidden" });
     assert.equal(await mine.getAttribute("aria-pressed"), "true");
     assert.equal(await search.inputValue(), "APP-1");
+    const view = button(page, "Сохранённые условия");
+    assert.equal(await view.getAttribute("aria-pressed"), "false");
+    await view.click();
+    assert.equal(await view.getAttribute("aria-pressed"), "true");
+    assert.equal(await mine.getAttribute("aria-pressed"), "true");
   }
   await page.close();
 }

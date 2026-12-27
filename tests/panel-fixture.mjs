@@ -250,7 +250,7 @@ export function installOrca({ partial = false, rows, failViews = false, delayVie
           }
           case "linkedTasks":
             fixture.reverseReads++;
-            return { complete: !fixture.treeWarning, tasks: [
+            return { complete: !fixture.treeWarning, checkedProject: input.projectId === fixture.checkedProject ? input.projectId : undefined, tasks: [
               { projectId: "p", taskId: "t2" }, { projectId: "q", taskId: "t1" },
             ] };
           case "workflowPreferences":

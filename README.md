@@ -2,9 +2,9 @@
 title: "Kaneo for Orca"
 description: "Install the panel, browse Kaneo tasks and send instructions to an Orca agent."
 status: draft
-version: "0.18.0"
+version: "0.19.0"
 date: "2026-12-27"
-reason: "Cover inaccessible tasks, concurrent creation and restored legacy links during rollback."
+reason: "Clarify project checks, restored filters, saved keys and the limits of worktree recovery."
 tags: [orca, kaneo, reference]
 ---
 
@@ -146,7 +146,8 @@ whole list by due date or task number instead if needed.
 Use one quick filter at a time. Star a card to add it to **Избранное**.
 **Недавние** lists the last 12 distinct cards you successfully opened
 yourself, newest first. **С этим деревом** shows confirmed links to the
-active local worktree. The panel disables this filter if it cannot verify
+active local worktree. A failed import in another project does not clear
+this filter on a verified board. The panel disables this filter if it cannot verify
 the tree or the tree belongs to another project. The cross next to these
 icons clears only the quick filter. You can still open a hidden task
 from another card.
@@ -154,6 +155,8 @@ from another card.
 Choose **Сохранить выборку** and enter a name. In **Управление выборками**,
 rename or delete a view, set a default or remove it. On startup the panel
 applies the default view or your last filters and clears search text.
+If the initial read fails, your new search and filter edits survive
+recovery. A changed query clears the saved view selection.
 Selecting an inactive view restores all conditions, including search text
 and the quick filter. Clicking the active view or its cross resets all
 conditions.
@@ -287,11 +290,20 @@ such as `feature/app-1` even if Orca returns `refs/heads/feature/app-1`.
 Before creation the plugin reserves a local recovery record. If it cannot
 save that record, creation does not start. If Orca confirms creation but
 the link fails to save, check the existing worktree in Orca and link it
-manually when storage is available. An unresolved attempt blocks further
+manually when storage is available. An unresolved worktree link blocks further
 creation for this task across panels and restarts. If the tree is remote,
 gone or missing an ID, check the outcome in Orca. Link the existing tree
 when possible. Use **Я проверил связь** under **Рабочие деревья** to dismiss
 the remaining warning. This action neither creates a tree nor adds a link.
+
+This check requires access to the original task. If you lose that access,
+the warning can persist and block search on affected trees. Restore access
+and reopen the card to confirm the outcome. A private note outside the
+plugin cannot clear its recovery record.
+
+The worktree check ends once the link is saved. Agent launch and message
+delivery can still be uncertain. Check the existing tree, agent and chat
+in Orca before trying again, even if another panel allows creation.
 
 ## Manage worktree links
 
@@ -326,7 +338,9 @@ last complete revision stays readable and creation is never repeated.
 The Kaneo status item follows the active local Git worktree even when the
 board is pinned to another project. It checks the primary task on startup
 without loading the board. In `APP-7 +2`, the number counts additional
-saved links. Each task is checked again when opened.
+saved links. The list can show locally saved secondary keys or IDs until
+you open a task, even if access to that task has changed. Each task is
+checked again when opened.
 
 - **Открыть основную задачу** opens the primary card.
 - **Связанные задачи** or a click on the status item opens the list. Use
