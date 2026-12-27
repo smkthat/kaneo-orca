@@ -2,9 +2,9 @@
 title: "Kaneo for Orca"
 description: "Install the panel, browse Kaneo tasks and send instructions to an Orca agent."
 status: draft
-version: "0.16.0"
+version: "0.17.0"
 date: "2026-12-27"
-reason: "Explain stale form rejection, worktree recovery after restart and partially imported links."
+reason: "Explain how to check pending worktrees before rollback and search with unclassified links."
 tags: [orca, kaneo, reference]
 ---
 
@@ -82,8 +82,15 @@ the status item and the two
   `orca plugin enable local.kaneo --json` and review any approval prompt.
   Run `orca plugin list --json` again to verify the version and enabled state.
 
-If the installed candidate fails to start or breaks your workflow, pause
-it with `orca plugin disable local.kaneo --json`. Restore the saved folder
+**Before rolling back to 0.3.0**, [check each pending creation](#create-a-worktree)
+in the candidate. Verify the worktree and any agent launch in Orca before
+clearing the warning. Version 0.3.0 cannot read the recovery record or block
+a duplicate attempt. If the candidate cannot start, inspect worktrees and
+agent sessions directly in Orca. Do not retry creation or launch another
+agent while the previous outcome is unknown.
+
+To roll back, disable the candidate with
+`orca plugin disable local.kaneo --json`. Restore the saved folder
 at the same path, repeat the update and enable steps, and verify the old
 version. Keep plugin storage intact. The original 0.3.0 worktree records
 remain available, but 0.3.0 cannot show new views or worktree links saved
@@ -324,7 +331,10 @@ saved links. Each task is checked again when opened.
   If the primary task is unavailable, use **Связанные задачи** to check
   the remaining links and choose a new primary. Links to inaccessible
   projects stay hidden. During a partial import you can still open known
-  links. Refresh the source board to import older links.
+  links. Refresh the source board to import older links. If only unidentified
+  records remain and no link is known for this tree, you can search manually
+  after the linked project loads. The warning stays visible because other
+  links may still exist.
 
 Use **Вернуться к доске** to return to the same selection, filters and open
 form. When the same task already has an open form, **Вернуться к открытой

@@ -1,5 +1,5 @@
 // Run in a fresh tab before the panel starts, without a live Orca or Kaneo.
-export function installOrca({ partial = false, rows, delayViews = false, boardTree = false, workspace = false, pin = "", theme = "dark", manual = "feature/{id}", pattern = "kaneo/{number}" } = {}) {
+export function installOrca({ partial = false, rows, failViews = false, delayViews = false, boardTree = false, workspace = false, pin = "", theme = "dark", manual = "feature/{id}", pattern = "kaneo/{number}" } = {}) {
   const project = {
     id: "p",
     name: "Сервис",
@@ -33,6 +33,11 @@ export function installOrca({ partial = false, rows, delayViews = false, boardTr
   const other = { id: "other", label: "Чужой проект" };
   const chats = [{ id: "chat", label: "Ведение проекта" }];
   const alternate = { ...project, id: "q", name: "Планирование", slug: "PLAN" };
+  const planning = tasks.map(task => ({
+    ...task, key: "PLAN-" + task.number,
+    title: task.number === 2 ? "Согласовать план" : "Проверить план " + task.number,
+  }));
+  const projectTasks = id => id === "q" ? planning : tasks;
   const handlers = new Map();
   const emit = (name, data) => {
     for (const listener of handlers.get(name) ?? []) listener(data);
@@ -74,14 +79,14 @@ export function installOrca({ partial = false, rows, delayViews = false, boardTr
       const entry = (projectId, taskId, key, primary) => ({ projectId, taskId, key, title: "", primary });
       const entries = mode === "search" || mode === "setup" || mode === "migrate" ? []
         : [entry("q", "t2", "PLAN-2", true), entry("p", "t1", "APP-1", false)];
-      const target = { connectionId: fixture.connectionId, projectId: "q", branch: "feat/APP-2", entries,
+      const target = { connectionId: fixture.connectionId, projectId: "q", branch: "feat/PLAN-2", entries,
         focus: "a", revision: "links", tree: { id: "tree", hostId: "local", environment: "local", projectId: "repo" }, mode };
       fixture.navigation = { id: String(fixture.navigations.length + 1), intent: "links", target };
       fixture.allow = accept;
       fixture.offer = fixture.navigation;
       emit("navigation.probe", {});
     },
-    delayViews, connectionId: "a",
+    failViews, delayViews, connectionId: "a",
     reconnect() {
       fixture.connectionId = "b";
       fixture.delayState = true;
@@ -92,8 +97,9 @@ export function installOrca({ partial = false, rows, delayViews = false, boardTr
     snapshots: 0,
     views, boardWrites: [], reverseReads: 0,
     staleBoard() { board("p").revision += "1"; },
-    changeBoard() {
+    changeBoard(mine) {
       const current = board("p");
+      if (mine !== undefined) current.query.mine = mine;
       current.pinned = ["t2"];
       current.revision += "1";
       emit("boardViews.changed", { connectionId: fixture.connectionId, projectId: "p", revision: current.revision });
@@ -124,6 +130,7 @@ export function installOrca({ partial = false, rows, delayViews = false, boardTr
       preferences.revision = String(Number(preferences.revision) + 1);
       emit("workflow.changed", { focusEpoch: epoch });
     },
+    notifyLinks() { emit("treeLinks.changed"); },
     treeConflict() { treeRevision++; },
     sent: [],
     trees: [],
@@ -183,6 +190,11 @@ export function installOrca({ partial = false, rows, delayViews = false, boardTr
           case "navigationAccept":
             if (fixture.nextNavigation) throw new Error("Incomplete navigation");
             fixture.navigations.push(input.id);
+            if (fixture.hideOnAccept) {
+              fixture.hideOnAccept = false;
+              Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+              document.dispatchEvent(new Event("visibilitychange"));
+            }
             return { accepted: fixture.allow && input.id === fixture.navigation.id };
           case "navigationRefresh": {
             const { target } = fixture.navigation;
@@ -201,6 +213,7 @@ export function installOrca({ partial = false, rows, delayViews = false, boardTr
             return structuredClone(target);
           }
           case "boardViews":
+            if (fixture.failViews) throw new Error("Сбой чтения выборок.");
             if (fixture.delayViews) {
               fixture.delayViews = false;
               await new Promise(resolve => { fixture.finishRead = resolve; });
@@ -240,6 +253,7 @@ export function installOrca({ partial = false, rows, delayViews = false, boardTr
               { projectId: "p", taskId: "t2" }, { projectId: "q", taskId: "t1" },
             ] };
           case "workflowPreferences":
+            if (fixture.failPreferences) throw new Error("Сбой чтения настроек.");
             return structuredClone(preferences);
           case "updateWorkflow": {
             if (input.revision !== preferences.revision) throw new Error("Conflict");
@@ -277,18 +291,18 @@ export function installOrca({ partial = false, rows, delayViews = false, boardTr
                 options.signal.addEventListener("abort", () => { fixture.aborted = true; });
               });
             }
-            return { tasks, columns, includeSubtasks: true };
+            return { tasks: projectTasks(input.projectId), columns, includeSubtasks: true };
           case "taskRelations":
             return { relations: [] };
           case "detail":
             if (fixture.deny === input.taskId) throw new Error("Карточка недоступна.");
             return {
               task: {
-                ...tasks.find((task) => task.id === input.taskId),
+                ...projectTasks(input.projectId).find((task) => task.id === input.taskId),
                 status: "done",
                 statusName: "Готово",
                 description: "Сверить список\r\nПриватная часть описания",
-                url: "https://demo.invalid/task/" + input.taskId,
+                url: "https://demo.invalid/" + (input.projectId === "q" ? "plan/" : "") + "task/" + input.taskId,
                 labelsUnavailable: true,
               },
             };

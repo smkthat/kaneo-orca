@@ -42,7 +42,7 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
     const { tree, match, focusEpoch } = snapshot
     if (!tree || !snapshot.complete || tree.environment !== 'local' || tree.hostId !== 'local') throw new Error(stale)
     const projectId = match.kind === 'confirmed' ? match.kaneoId : ''
-    const { data, links, covered, restricted } = await trees.reverse(config, tree, signal)
+    const { data, links, covered, restricted, canSearch } = await trees.reverse(config, tree, signal)
     const projects = await services.projects(config, false, undefined, signal)
     const owners = new Map<string, Project | null>()
     for (const project of projects) owners.set(project.id, owners.has(project.id) ? null : project)
@@ -84,6 +84,9 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
       return { ...common, mode: openPrimary ? 'card' : 'list', warning }
     }
     if (!common.entries.length) {
+      if (projectId && owners.get(projectId) && canSearch(projectId)) {
+        return { ...common, mode: 'search', warning: 'Проверены не все старые связи. Выберите задачу вручную.' }
+      }
       return { ...common, mode: !projectId ? 'setup' : links.complete ? 'search' : 'migrate' }
     }
     return { ...common, mode: primary && (intent === 'primary' || common.entries.length === 1) ? 'card' : 'list' }

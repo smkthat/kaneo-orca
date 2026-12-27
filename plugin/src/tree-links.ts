@@ -177,8 +177,13 @@ export function findLinks(data: TreeIndex, task: TaskSelection): TreeLink[] {
 
 /** A 0.3.0 write after rollback can change an existing key without adding a new one. */
 export async function legacyCovered(storage: Storage, account: string, data: TreeIndex, source?: string) {
+  return await legacyCoverage(storage, account, data, source) === 'complete'
+}
+
+/** An unclassified source may belong to another account. Never count it as a verified absence. */
+export async function legacyCoverage(storage: Storage, account: string, data: TreeIndex, source?: string) {
   const keys = await storage.keys()
-  if (!source && Object.values(data.groups).some(group => !group.tree)) return false
+  if (!source && Object.values(data.groups).some(group => !group.tree)) return 'incomplete'
   const unknown = new Set(keys.filter(key => key.startsWith('trees-') && !Object.hasOwn(data.sources, key)))
   if (!source && unknown.size) {
     for (const root of keys.filter(key => /^links-v1-[a-f0-9]{64}$/.test(key))) {
@@ -187,15 +192,15 @@ export async function legacyCovered(storage: Storage, account: string, data: Tre
       if (!owner || typeof owner !== 'object' || Array.isArray(owner) || !Array.isArray(owner.sources)) continue
       for (const key of owner.sources) if (typeof key === 'string') unknown.delete(key)
     }
-    if (unknown.size) return false
   }
   for (const key of keys) {
     if (source ? source !== key : !Object.hasOwn(data.sources, key)) continue
-    if (!data.sources[key]) return false
+    if (!data.sources[key]) return 'incomplete'
     const { records, valid } = await savedTrees(storage, key)
-    if (!valid || revision(records) !== data.sources[key]) return false
+    if (!valid || revision(records) !== data.sources[key]) return 'incomplete'
   }
-  return currentIndex(storage, account, data)
+  if (!await currentIndex(storage, account, data)) return 'incomplete'
+  return !source && unknown.size ? 'unknown' : 'complete'
 }
 
 /** Intersect hashed keys with the full board. No task or repository lookup per legacy row. */
@@ -203,11 +208,13 @@ export async function migrateBoard(storage: Storage, account: string, projectId:
   tasks: { id: string; key: string }[], data: TreeIndex, read: InventoryReader, signal?: AbortSignal) {
   const keys = new Set(await storage.keys())
   const inventories = new Map<string, Promise<Inventory | null>>()
+  const linked = new Set<string>()
   const pending = new Map<string, TreeGroup[]>()
   for (const group of Object.values(data.groups)) {
-    if (group.tree) continue
     for (const t of group.tasks) {
       if (t.projectId !== projectId) continue
+      linked.add(t.taskId)
+      if (group.tree) continue
       const groupList = pending.get(t.taskId) ?? []
       groupList.push(group)
       pending.set(t.taskId, groupList)
@@ -217,6 +224,11 @@ export async function migrateBoard(storage: Storage, account: string, projectId:
   let complete = true
   for (const task of tasks) {
     signal?.throwIfAborted()
+    const target = { projectId, taskId: task.id }
+    if (linked.has(task.id) && data.labels[taskKey(target)] !== task.key) {
+      labelTask(data, target, task.key)
+      changed = true
+    }
     const key = treeKey(account, projectId, task.id)
     const previous = pending.get(task.id) ?? []
     const present = keys.has(key)
@@ -224,7 +236,6 @@ export async function migrateBoard(storage: Storage, account: string, projectId:
     const { records, valid } = present ? await savedTrees(storage, key) : { records: [], valid: true }
     const fingerprint = revision(records)
     if (!previous.length && valid && data.sources[key] === fingerprint) continue
-    const target = { projectId, taskId: task.id }
     const entries = new Map<string, { environment: string; id: string; branch: string }>()
     // Pending entries may outlive the 0.3.0 ten-slot list or the key itself.
     for (const { environment, opaqueId: id, branch } of previous) {

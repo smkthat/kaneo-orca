@@ -12,6 +12,7 @@ type Session = {
   queue: Promise<void>;
   generation: number;
   editing: boolean;
+  initialized?: boolean;
   deferred?: boolean;
 };
 
@@ -58,24 +59,30 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
   const session = useRef<Session | null>(null);
   const [board, setBoard] = useState<BoardViews>();
   const [selection, setSelection] = useState(empty);
+  const [readError, setReadError] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
 
-  const read = useCallback(async (state: Session, initial: boolean) => {
+  const read = useCallback(async (state: Session) => {
     try {
       const { connectionId, projectId } = state;
       const current = await request("boardViews", { connectionId, projectId });
       if (state !== session.current) return;
       state.current = current;
       setBoard(current);
-      if (initial) setSelection(startupView(current));
-      else setSelection(old => current.views.some(v => v.id === old.activeId) ? old : { ...old, activeId: "" });
+      setReadError("");
+      if (!state.initialized) {
+        setSelection(startupView(current));
+        state.initialized = true;
+      } else {
+        setSelection(old => current.views.some(v => v.id === old.activeId) ? old : { ...old, activeId: "" });
+      }
     } catch (cause) {
       if (state === session.current) {
         state.current = undefined;
         setBoard(undefined);
-        setError(describeError(cause, "Не удалось прочитать выборки."));
+        setReadError(describeError(cause, "Не удалось прочитать выборки."));
       }
     } finally {
       if (state === session.current) setLoading(false);
@@ -84,6 +91,7 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
 
   useLayoutEffect(() => {
     setBoard(undefined);
+    setReadError("");
     setError("");
     setEditing(false);
     setSelection(empty());
@@ -91,7 +99,7 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
     if (!projectId) return;
     const state: Session = { projectId, connectionId, queue: Promise.resolve(), generation: 0, editing: false };
     session.current = state;
-    state.queue = read(state, true);
+    state.queue = read(state);
     const subscription = window.orca?.plugin?.on("boardViews.changed", event => {
       if (event.projectId !== projectId || event.connectionId !== connectionId) return;
       state.queue = state.queue.then(async () => {
@@ -100,7 +108,7 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
           state.deferred = true;
           return;
         }
-        await read(state, false);
+        await read(state);
       });
     });
     return () => {
@@ -130,6 +138,7 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
         state.current = updated;
         if (state !== session.current) return false;
         setBoard(updated);
+        setReadError("");
         setError("");
         if (change.kind === "create") {
           const activeId = updated.views.at(-1)?.id ?? "";
@@ -142,7 +151,7 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
         if (state !== session.current) return false;
         state.generation++;
         setError(describeError(cause, "Не удалось сохранить выбор."));
-        await read(state, false);
+        await read(state);
         return false;
       }
     });
@@ -168,7 +177,7 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
   }
 
   return {
-    board, query, loading, error, activeId: selection.activeId,
+    board, query, loading, error: readError || error, activeId: selection.activeId,
     retry: () => setRefresh(n => n + 1),
     onEditing: useCallback((open: boolean) => {
       const state = session.current;
@@ -176,7 +185,7 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
         state.editing = open;
         if (!open && state.deferred) {
           state.deferred = false;
-          state.queue = state.queue.then(() => read(state, false));
+          state.queue = state.queue.then(() => read(state));
         }
       }
       setEditing(open);

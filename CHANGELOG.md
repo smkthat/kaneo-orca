@@ -2,9 +2,9 @@
 title: "Kaneo for Orca changelog"
 description: "User-visible changes to the Kaneo plugin for Orca."
 status: active
-version: "1.9.0"
+version: "1.10.0"
 date: "2026-12-27"
-reason: "Record connection checks, worktree recovery and status corrections in the candidate."
+reason: "Group the candidate fixes and identify the pull requests behind each workflow."
 tags: [orca, kaneo, reference]
 ---
 
@@ -32,33 +32,30 @@ the installed plugin and development mode.
 
 ### Features
 
-- [Open tasks from a worktree](README.md#open-tasks-from-a-worktree)
-  using the status item or commands. Choose a primary task or confirm
-  a link from search, then return to the original board and open form.
-  If the panel does not confirm the command, [open it manually](README.md#if-navigation-fails).
-- [Filter and sort the board](README.md#filters-and-saved-views), save views
-  and choose a default for each project. Quickly find favorites, recent
-  tasks or tasks linked to the active local worktree.
-- [Link local worktrees to tasks](README.md#manage-worktree-links), choose
-  a primary task across projects and remove a link without deleting the tree.
-  The panel imports saved links from 0.3.0 and keeps more than ten per task.
-  Choose rows or chips and expand the full list on the card.
-- [Follow a verified local Git worktree](README.md#switch-projects-with-orca)
-  or pin the current Kaneo project. Choose when to switch for your account
-  or for one project. Confirm suggested links before using them in chat
-  and worktree forms. Branch patterns are optional.
+- **worktrees** — [Open linked tasks](README.md#open-tasks-from-a-worktree)
+  from the active tree, choose a primary task or confirm a new link.
+  [#7](https://github.com/smkthat/kaneo-orca/pull/7)
+- **panel** — [Save views](README.md#filters-and-saved-views) and filter tasks
+  by favorites, recent visits or the active worktree.
+  [#6](https://github.com/smkthat/kaneo-orca/pull/6)
+- **worktrees** — [Link tasks across projects](README.md#manage-worktree-links)
+  and import worktree links from 0.3.0 without the ten-tree limit.
+  [#5](https://github.com/smkthat/kaneo-orca/pull/5)
+- **panel** — [Follow a verified workspace](README.md#switch-projects-with-orca)
+  or pin the current project. Confirm suggested links before using them in
+  forms. Branch patterns are optional.
+  [#4](https://github.com/smkthat/kaneo-orca/pull/4)
 - Preview the task key, link, optional quote and instruction before sending.
   Drafts survive switching between task cards.
 - See worktrees created from a task and check whether they are still available.
 
 ### Bug Fixes
 
-- Reject chat and worktree actions from a previous connection or an outdated
-  task preview. Keep local chats separate from remote worktrees with the same ID.
-- [Check a previous creation](README.md#create-a-worktree) before trying
-  again, even after restart. A missing or remote tree can be acknowledged.
-- Keep known links available during partial or concurrent imports and
-  clear stale status keys when a task changes or access is denied.
+- **plugin** — Reject stale previews and [check pending worktrees](README.md#create-a-worktree)
+  before retrying. Keep known links available during imports, refresh task
+  keys, restore filters after read failures and retain accepted navigation
+  and open link edits during background updates.
+  [#9](https://github.com/smkthat/kaneo-orca/pull/9)
 - Place search to the left of the My Tasks filter in the task list toolbar.
 - Let task labels use available row space when the title is short or the
   task has no due date.

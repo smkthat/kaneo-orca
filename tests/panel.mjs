@@ -631,7 +631,14 @@ async function checkTreeLinks(browser, width) {
   await section.getByRole("combobox", { name: "Рабочее дерево" }).click();
   await page.getByRole("option", { name: /Первое дерево.*Номер задачи в ветке/ }).waitFor();
   await page.getByRole("option", { name: /Второе дерево/ }).click();
+  const before = await page.evaluate(() => {
+    window.fixture.notifyLinks();
+    return window.fixture.treeReads;
+  });
+  await section.getByRole("combobox", { name: "Рабочее дерево" }).getByText(/Второе дерево/).waitFor();
+  assert.equal(await attach.isEnabled(), true);
   await button(section, "Отмена").click();
+  await page.waitForFunction(previous => window.fixture.treeReads > previous, before);
   assert.deepEqual(await writes(), []);
   await add.click();
   await section.getByRole("combobox", { name: "Рабочее дерево" }).click();
@@ -935,13 +942,59 @@ async function checkViewNavigation(browser) {
   await project.click();
   await page.getByRole("option", { name: "Планирование" }).click();
   await project.getByText("Планирование").waitFor();
-  await title.waitFor();
+  await page.getByRole("heading", { name: "Проверить план 1" }).waitFor();
   assert.equal(await button(page, "Мои задачи").getAttribute("aria-pressed"), "false");
   assert.deepEqual(await page.evaluate(() => window.fixture.views.q.recent), []);
   assert.equal(await page.getByRole("region", { name: "Фильтры и выборки" }).count(), 1);
   await button(page, "Недавние: последние открытые карточки").click();
   await page.getByText(/По этому фильтру задач не найдено/).waitFor();
   assert.deepEqual(await page.evaluate(() => window.fixture.unexpected), []);
+  await page.close();
+}
+
+async function checkReadRecovery(browser) {
+  const page = await browser.newPage({ viewport: { width: 1180, height: 900 }, reducedMotion: "reduce" });
+  page.setDefaultTimeout(5000);
+  await page.route("**/*", servePanel);
+  await page.addInitScript(installOrca, { failViews: true, pin: "p" });
+  await page.goto(origin);
+  const error = page.getByText("Сбой чтения выборок.");
+  await error.waitFor();
+  await page.evaluate(() => {
+    const fixture = window.fixture;
+    fixture.failViews = false;
+    fixture.changeBoard(true);
+  });
+  const mine = button(page, "Мои задачи");
+  await error.waitFor({ state: "hidden" });
+  assert.equal(await mine.getAttribute("aria-pressed"), "true");
+  await mine.click();
+  await page.waitForFunction(() => window.fixture.boardWrites.includes("query"));
+  await page.evaluate(() => {
+    window.fixture.failViews = true;
+    window.fixture.changeBoard();
+  });
+  await error.waitFor();
+  await page.evaluate(() => {
+    window.fixture.failViews = false;
+    window.fixture.changeBoard(true);
+  });
+  await error.waitFor({ state: "hidden" });
+  assert.equal(await mine.getAttribute("aria-pressed"), "false");
+  await button(page, "Настройки").click();
+  await page.getByRole("tab", { name: "Привязки проектов" }).click();
+  await page.getByRole("combobox", { name: "Общий режим" }).waitFor();
+  await page.evaluate(() => {
+    window.fixture.failPreferences = true;
+    window.fixture.lateEvent();
+  });
+  const message = page.getByText("Сбой чтения настроек.").first();
+  await message.waitFor();
+  await page.evaluate(() => {
+    window.fixture.failPreferences = false;
+    window.fixture.lateEvent();
+  });
+  await message.waitFor({ state: "hidden" });
   await page.close();
 }
 
@@ -1054,8 +1107,16 @@ async function checkActiveNavigation(browser, width, theme) {
   await prompt.fill("Черновик");
   const pane = page.getByRole("region", { name: "Карточка задачи" });
   const scroll = await pane.evaluate(node => (node.scrollTop = Math.min(87, node.scrollHeight - node.clientHeight)));
+  await page.evaluate(() => { window.fixture.hideOnAccept = true; });
   await show("card");
-  await overlay.getByRole("heading", { name: "Разобрать отзывы" }).waitFor();
+  await page.waitForFunction(() => document.visibilityState === "hidden");
+  await page.evaluate(() => {
+    delete document.visibilityState;
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await overlay.getByRole("heading", { name: "Согласовать план" }).waitFor();
+  await button(overlay, "Скопировать ссылку").click();
+  assert.equal(await page.evaluate(() => window.fixture.copied), "https://demo.invalid/plan/task/t2");
   await button(overlay, "Добавить в избранное").click();
   await button(overlay, "Убрать из избранного").waitFor();
   assert.deepEqual(await page.evaluate(() => window.fixture.views.q.pinned), ["t2"]);
@@ -1079,7 +1140,7 @@ async function checkActiveNavigation(browser, width, theme) {
   await button(overlay, "Сделать основной APP-1").click();
   await button(overlay, "Сделать основной PLAN-2").waitFor();
   await button(overlay, "Открыть PLAN-2").click();
-  await overlay.getByRole("heading", { name: "Разобрать отзывы" }).waitFor();
+  await overlay.getByRole("heading", { name: "Согласовать план" }).waitFor();
   await back.click();
   assert.equal(await branch.inputValue(), "feature/untouched");
   await host.getByText("Локальный компьютер").waitFor();
@@ -1087,7 +1148,7 @@ async function checkActiveNavigation(browser, width, theme) {
   await button(page, "К списку задач").click();
   await page.evaluate(() => window.fixture.changeLinks([{
     id: "edge-1", environment: "local", tree: { id: "tree", environment: "local", hostId: "local", projectId: "repo" },
-    branch: "feat/APP-2", primary: false, unresolved: false, status: "available", replacements: [],
+    branch: "feat/PLAN-2", primary: false, unresolved: false, status: "available", replacements: [],
   }]));
   await show("list");
   await button(overlay, "Открыть APP-1").click();
@@ -1097,23 +1158,27 @@ async function checkActiveNavigation(browser, width, theme) {
   await button(overlay, "К списку задач").click();
   await button(overlay, "Сделать основной PLAN-2").waitFor();
   await button(overlay, "Открыть PLAN-2").click();
-  await overlay.getByRole("heading", { name: "Разобрать отзывы" }).waitFor();
+  await overlay.getByRole("heading", { name: "Согласовать план" }).waitFor();
   await back.click();
   await show("migrate");
   const search = overlay.getByRole("searchbox", { name: "Поиск по ключу или названию" });
   await search.waitFor();
   assert.ok(await overlay.evaluate(node => node.scrollWidth <= node.clientWidth));
   await capture(page, "tree_search");
-  await search.fill("APP-2");
+  await search.fill("PLAN-2");
   await search.press("ArrowDown");
-  await button(overlay, "Выбрать APP-2").and(page.locator(":focus")).press("Enter");
+  await button(overlay, "Выбрать PLAN-2").and(page.locator(":focus")).press("Enter");
   await button(overlay, "Подтвердить привязку").press("Escape");
-  await button(overlay, "Выбрать APP-2").and(page.locator(":focus")).waitFor();
+  await button(overlay, "Выбрать PLAN-2").and(page.locator(":focus")).waitFor();
   assert.equal(await page.evaluate(() => window.fixture.actions.length), 1);
-  await button(overlay, "Выбрать APP-2").click();
+  await button(overlay, "Выбрать PLAN-2").click();
   await button(overlay, "Подтвердить привязку").click();
-  await overlay.getByRole("heading", { name: "Разобрать отзывы" }).waitFor();
+  await overlay.getByRole("heading", { name: "Согласовать план" }).waitFor();
   await back.click();
+  assert.deepEqual(await page.evaluate(() => {
+    const { projectId, taskId } = window.fixture.actions.at(-1);
+    return [projectId, taskId];
+  }), ["q", "t2"]);
   assert.equal(await button(page, "Мои задачи").getAttribute("aria-pressed"), "true");
   await page.evaluate(() => window.fixture.showNavigation("card", false));
   await page.waitForFunction(() => window.fixture.navigations.length === 5);
@@ -1132,7 +1197,7 @@ async function checkActiveNavigation(browser, width, theme) {
   const warning = page.getByText("Проверьте чат в Orca.");
   await warning.waitFor();
   await show("card");
-  await overlay.getByRole("heading", { name: "Разобрать отзывы" }).waitFor();
+  await overlay.getByRole("heading", { name: "Согласовать план" }).waitFor();
   await back.click();
   await warning.waitFor();
   assert.ok(await send.isDisabled());
@@ -1163,6 +1228,7 @@ async function checkActiveNavigation(browser, width, theme) {
 
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
+  await checkReadRecovery(browser);
   for (const width of [320, 390, 1100, 1180]) {
     for (const theme of ["light", "dark"]) await checkActiveNavigation(browser, width, theme);
   }

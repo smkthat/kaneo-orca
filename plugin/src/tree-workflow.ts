@@ -8,7 +8,7 @@ import type { LinkedWork, TaskSelection, TreeChoice, TreeRef } from './protocol.
 import { creationJournal } from './tree-recovery.ts'
 import { taskKey } from './task-reader.ts'
 import {
-  attach, availability, detach, findLinks, labelTask, legacyCovered, loadIndex, migrateBoard,
+  attach, availability, detach, findLinks, labelTask, legacyCoverage, legacyCovered, loadIndex, migrateBoard,
   promote, reverseLinks, sameTree, saveIndex, treeKey, type Inventory,
 } from './tree-links.ts'
 import { currentIndex, type TreeIndex } from './tree-store.ts'
@@ -77,6 +77,8 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
   const { storage } = orca
   const pageScope = (config: C, task: TaskSelection) => revision(config.connectionId, task.projectId, task.taskId)
   const failedImports = new Set<string>()
+  const checkedBoards = new Map<string, string>()
+  const boardStamp = (config: C, data: TreeIndex) => revision(config.connectionId, data.generation)
   const journal = creationJournal(storage)
   // Serialize the check and reservation across panels. Restarting cannot make a lost receipt safe to retry.
   const reserve = (config: C, task: TaskSelection, target: Omit<TreeRef, 'id'>) => serialize(async () => {
@@ -105,15 +107,17 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
         return serialize(async () => {
           if (!await currentIndex(storage, scope, data)) return null
           if (result.changed) await saveIndex(storage, scope, data, signal)
-          return result
+          return { ...result, stamp: boardStamp(config, data) }
         })
       }
       const result = await attempt() ?? await attempt()
       signal.throwIfAborted()
       if (!result) throw new Error(stale)
       const wasIncomplete = failedImports.has(key)
-      if (result.complete) failedImports.delete(key)
-      else failedImports.add(key)
+      if (result.complete) {
+        checkedBoards.set(key, result.stamp)
+        failedImports.delete(key)
+      } else failedImports.add(key)
       if (result.changed || result.complete === wasIncomplete) notify()
     } catch {
       signal.throwIfAborted()
@@ -213,17 +217,21 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     const data = await snapshot(config)
     const result = reverseLinks(data, tree)
     const scope = account(config)
-    let complete = !(await journal.matching(scope, undefined, tree)) && ![...failedImports].some(key => key.startsWith(scope + ':')) &&
-      await legacyCovered(storage, scope, data)
-    const catalog = await projects(config, false, () => { complete = false }, signal)
+    const coverage = await journal.matching(scope, undefined, tree) || [...failedImports].some(key => key.startsWith(scope + ':'))
+      ? 'incomplete' : await legacyCoverage(storage, scope, data)
+    let partial = false
+    const catalog = await projects(config, false, () => { partial = true }, signal)
     const visible = new Set(catalog.map(p => p.id))
     const tasks = result.tasks.filter(t => visible.has(t.projectId))
     const restricted = tasks.length !== result.tasks.length
     const primary = result.primary && visible.has(result.primary.projectId) ? result.primary : null
-    if (complete) complete = await currentIndex(storage, scope, data)
+    const current = !partial && await currentIndex(storage, scope, data)
+    const complete = current && coverage === 'complete'
+    const canSearch = (projectId: string) => current && coverage === 'unknown' && !restricted &&
+      visible.has(projectId) && checkedBoards.get(scope + ':' + projectId) === boardStamp(config, data)
     signal.throwIfAborted()
     // A covered index can still contain links to projects the account can no longer read.
-    return { data, covered: complete, restricted, links: {
+    return { data, covered: complete, restricted, canSearch, links: {
       tasks, primary, connectionId: config.connectionId, revision: stamp(config, data), complete: complete && !restricted,
       ...((!complete || restricted) && { warning: incomplete }),
     } }

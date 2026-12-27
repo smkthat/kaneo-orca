@@ -182,7 +182,9 @@ function TreePanel({ projectId, taskId, creating, onEditing }: TreeProps) {
   const [saving, setSaving] = useState(false);
   const [reading, setReading] = useState(true);
   const [attempt, setAttempt] = useState(0);
+  const editingNow = useRef(false);
   useLayoutEffect(() => {
+    editingNow.current = !!editor;
     onEditing(!!editor || saving);
     return () => onEditing(false);
   }, [editor, saving, onEditing]);
@@ -238,11 +240,10 @@ function TreePanel({ projectId, taskId, creating, onEditing }: TreeProps) {
         });
     }
     const subscription = window.orca?.plugin?.on("treeLinks.changed", () => {
-      if (savingNow.current) {
+      if (savingNow.current || editingNow.current) {
         invalidated.current = true;
         return;
       }
-      setEditor(undefined);
       read();
     });
     read();
@@ -259,8 +260,16 @@ function TreePanel({ projectId, taskId, creating, onEditing }: TreeProps) {
     requestAnimationFrame(() => editorBox.current?.focus());
   }
 
+  function refreshIfNeeded() {
+    if (!invalidated.current) return;
+    invalidated.current = false;
+    setReading(true);
+    setAttempt((n) => n + 1);
+  }
+
   function close() {
     setEditor(undefined);
+    refreshIfNeeded();
     requestAnimationFrame(() => {
       const button = trigger.current;
       (button?.isConnected ? button : addButton.current)?.focus();
@@ -270,7 +279,6 @@ function TreePanel({ projectId, taskId, creating, onEditing }: TreeProps) {
   async function save(change: () => Promise<LinkedWork>) {
     if (savingNow.current || creating || reading || readError) return;
     savingNow.current = true;
-    invalidated.current = false;
     setSaving(true);
     setFeedback("");
     try {
@@ -280,12 +288,9 @@ function TreePanel({ projectId, taskId, creating, onEditing }: TreeProps) {
       invalidated.current = true;
     } finally {
       savingNow.current = false;
-      if (invalidated.current) {
-        setReading(true);
-        setAttempt((n) => n + 1);
-      }
       setSaving(false);
       if (editor) close();
+      else refreshIfNeeded();
     }
   }
 

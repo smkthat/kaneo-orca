@@ -24,7 +24,8 @@ export function useNavigation(connectionId: string) {
         const target = await readNavigation(next.target, signal);
         if (!available()) return;
         const result = await request("navigationAccept", { connectionId, id: next.id }, { signal, timeoutMs: 15000 });
-        if (!available() || !result.accepted) return;
+        // Acceptance consumes the offer. Keep it even if the host hid this panel during the reply.
+        if (signal.aborted || !result.accepted) return;
         trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         setOffer({ ...next, target });
       } catch {

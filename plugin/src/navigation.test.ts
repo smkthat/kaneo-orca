@@ -181,6 +181,47 @@ test('incomplete legacy coverage and an unmapped project cannot claim a verified
   }
 })
 
+test('an unidentified legacy key allows explicit search only after checking the mapped board', async () => {
+  const foreign = treeKey(revision('other'), 'p', 't8')
+  const app = await setup({ storage: { [foreign]: [{ id: 'a', environment: 'local', branch: 'other' }] } })
+  try {
+    const first = await app.command()
+    assert.equal(first.mode, 'migrate')
+    const task = { projectId: 'p', taskId: 't8', kind: 'link' as const }
+    await assert.rejects(app.worker.request('navigationEdit', { ...first, ...task }))
+    await app.worker.request('tasks', { projectId: 'p' })
+    const next = await app.worker.request('navigationRefresh', { ...first, intent: 'links' })
+    assert.equal(next.mode, 'search')
+    assert.ok(next.warning)
+    assert.deepEqual(next.entries, [])
+    assert.equal((await app.worker.request('linkedTasks', { tree: next.tree })).complete, false)
+    assert.notEqual(app.last()?.icon, 'add')
+    const linked = await app.worker.request('navigationEdit', { ...next, ...task })
+    assert.equal(linked.entries[0].key, 'APP-8')
+    assert.ok(linked.warning)
+    assert.notEqual(app.last()?.icon, 'add')
+    assert.deepEqual(app.host.data().storage?.[foreign], [{ id: 'a', environment: 'local', branch: 'other' }])
+  } finally { await app.close() }
+})
+
+test('a pending creation still blocks branch search after a successful import with unknown records', async () => {
+  const app = await setup({ storage: {
+    'trees-unmigrated': [],
+    ['pending-link-' + account + '-attempt']: {
+      task: revision('p', 't8'), target: revision('local', 'local', tree.projectId), tree: '0'.repeat(64),
+    },
+  } })
+  try {
+    await app.worker.request('tasks', { projectId: 'p' })
+    const target = await app.command()
+    assert.equal(target.mode, 'migrate')
+    await assert.rejects(app.worker.request('navigationEdit', {
+      ...target, projectId: 'p', taskId: 't8', kind: 'link',
+    }))
+    assert.notEqual(app.last()?.icon, 'add')
+  } finally { await app.close() }
+})
+
 test('a fresh detail reading a renumbered primary replaces the stale status key', async () => {
   const app = await setup()
   try {

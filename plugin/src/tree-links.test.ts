@@ -3,6 +3,7 @@ import type { JsonValue } from 'orca/worker'
 import { revision } from './workflow-preferences.ts'
 import {
   attach, detach, loadIndex, saveIndex, findLinks, promote, reverseLinks, treeKey, migrateBoard, legacyCovered,
+  labelTask, savedTaskKey,
 } from './tree-links.ts'
 
 /** Enforce the Desktop limits using the host's indented file representation. */
@@ -32,6 +33,31 @@ const tree = { environment: 'local', hostId: 'local', projectId: 'repo', id: rev
 const row = { id: 'tree', hostId: 'local', projectId: 'repo', branch: 'demo' }
 const board = [{ id: 't', key: 'APP-1' }]
 const inventory = async () => ({ trees: [row], truncated: false })
+
+test('refreshes only linked keys on renumbering without reloading unchanged legacy inventory', async () => {
+  const { storage, values } = fixture()
+  const data = await loadIndex(storage, account)
+  const manual = { projectId: 'p', taskId: 'u' }
+  const other = { projectId: 'q', taskId: 'u' }
+  values.set(treeKey(account, 'p', 't'), [{ id: 'tree', environment: 'local', branch: 'demo' }])
+  await migrateBoard(storage, account, 'p', board, data, inventory)
+  attach(data, manual, tree, 'demo')
+  attach(data, other, tree, 'demo')
+  labelTask(data, manual, 'APP-2')
+  labelTask(data, other, 'PLAN-2')
+  const rows = [{ id: 't', key: 'WEB-1' }, { id: 'u', key: 'WEB-7' }, { id: 'v', key: 'WEB-8' }]
+  let reads = 0
+  const refresh = () => migrateBoard(storage, account, 'p', rows, data, async () => { reads++; return inventory() })
+  assert.equal((await refresh()).changed, true)
+  await saveIndex(storage, account, data)
+  const saved = await loadIndex(storage, account)
+  assert.equal(savedTaskKey(saved, task), 'WEB-1')
+  assert.equal(savedTaskKey(saved, manual), 'WEB-7')
+  assert.equal(savedTaskKey(saved, other), 'PLAN-2')
+  assert.equal(Object.keys(saved.labels).length, 3)
+  assert.equal((await refresh()).changed, false)
+  assert.equal(reads, 0)
+})
 
 test('stores eleven worktrees across restarts with a single primary across Kaneo projects', async () => {
   const { storage } = fixture()

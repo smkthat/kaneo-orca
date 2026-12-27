@@ -502,6 +502,7 @@ function WorkflowSettings({
   const [projectId, setProjectId] = useState(
     projects.some((project) => project.id === initialProject) ? initialProject : "",
   );
+  const [loadError, setLoadError] = useState("");
   const [feedback, setFeedback] = useState("");
   const [retry, setRetry] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -514,10 +515,12 @@ function WorkflowSettings({
       const { signal } = controller;
       request("workflowPreferences", undefined, { signal })
         .then((result) => {
-          if (!signal.aborted) setPreferences(result);
+          if (signal.aborted) return;
+          setLoadError("");
+          setPreferences(result);
         })
         .catch((error) => {
-          if (!signal.aborted) setFeedback(describeError(error, "Не удалось загрузить настройки."));
+          if (!signal.aborted) setLoadError(describeError(error, "Не удалось загрузить настройки."));
         });
     }
     const subscription = window.orca?.plugin?.on("workflow.changed", refresh);
@@ -536,10 +539,14 @@ function WorkflowSettings({
     const revision = preferences.revision;
     try {
       const saved = await request("updateWorkflow", { revision, change });
+      setLoadError("");
       setPreferences((current) => current?.revision === revision ? saved : current);
     } catch (error) {
       const latest = await request("workflowPreferences").catch(() => undefined);
-      if (latest) setPreferences((current) => current?.revision === revision ? latest : current);
+      if (latest) {
+        setLoadError("");
+        setPreferences((current) => current?.revision === revision ? latest : current);
+      }
       setFeedback(
         latest && latest.revision !== revision
           ? "Настройки изменились. Проверьте обновлённые значения и повторите выбор."
@@ -551,14 +558,14 @@ function WorkflowSettings({
   }
 
   if (!preferences) {
-    return feedback ? (
+    return loadError ? (
       <Status
         retry={() => {
-          setFeedback("");
+          setLoadError("");
           setRetry((value) => value + 1);
         }}
       >
-        {feedback}
+        {loadError}
       </Status>
     ) : (
       <Status>Загружаем настройки переключения…</Status>
@@ -630,6 +637,7 @@ function WorkflowSettings({
           </ul>
         </>
       )}
+      {loadError && <Status>{loadError}</Status>}
       {feedback && <Status>{feedback}</Status>}
       <div className="grid gap-2 border-t border-border/80 pt-3">
         <Picker
