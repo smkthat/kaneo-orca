@@ -2,6 +2,7 @@ import type { ChatGroup, WorktreeTarget, WorktreeParent, CreateWorktreeOptions }
 
 export type PanelState = {
   connected: boolean
+  connectionId: string
   apiUrl: string
   webUrl: string
   projectId: string
@@ -109,6 +110,7 @@ export type FocusSnapshot = {
 }
 export type WorkspaceChoice = ProjectPair & { revision: string; action: 'confirm' | 'dismiss' | 'hide' }
 type Selection = { projectId: string }
+type ViewScope = Selection & { connectionId: string }
 export type TaskSelection = Selection & { taskId: string }
 export type MessageContext = { expectedKey: string; expectedUrl: string; excerpt: string }
 type Unconfirmed = { unconfirmed: true; message: string }
@@ -133,13 +135,13 @@ type LinkEdit = TaskSelection & { revision: string; edgeId: string }
 
 declare module 'orca' {
   interface PluginPanelEvents {
-    'boardViews.changed': { projectId: string; revision: string }
+    'boardViews.changed': ViewScope & { revision: string }
     'treeLinks.changed': Record<string, never>
     'workflow.changed': { focusEpoch: number }
   }
   interface PluginRequests {
-    boardViews: { input: Selection; output: BoardViews }
-    changeBoardViews: { input: Selection & { revision: string; change: BoardChange }; output: BoardViews }
+    boardViews: { input: ViewScope; output: BoardViews }
+    changeBoardViews: { input: ViewScope & { revision: string; change: BoardChange }; output: BoardViews }
     workspaceContext: { output: FocusSnapshot }
     workspaceChoice: { input: WorkspaceChoice; output: LinkCatalog }
     workflowPreferences: { output: WorkflowPreferences }

@@ -25,7 +25,7 @@ const secretName = 'connection-v1'
 
 function publicState(config: Connection | null): PanelState {
   return {
-    connected: Boolean(config), apiUrl: config?.apiUrl ?? '', webUrl: config?.webUrl ?? '',
+    connectionId: config?.connectionId ?? '', connected: Boolean(config), apiUrl: config?.apiUrl ?? '', webUrl: config?.webUrl ?? '',
     account: config?.account ?? '', projectId: config?.projectId ?? '',
     themeScope: config ? accountScope(config) : ''
   }
@@ -99,18 +99,20 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
     return { config, project, signal }
   }
 
-  async function projectViews(id: unknown, request: AbortSignal) {
-    const { config, project, signal } = await readProject(id, request)
+  async function projectViews(input: { projectId: string; connectionId: string }, request: AbortSignal) {
+    const { config, project, signal } = await readProject(input?.projectId, request)
+    if (!input.connectionId || input.connectionId !== scope(config)) throw new Error('Подключение изменилось. Обновите панель.')
     const result = await readViews(orca.storage, accountScope(config), scope(config), project.id)
     signal.throwIfAborted()
     return result
   }
 
-  orca.panels.handle('boardViews', async (input, { signal }) => (await projectViews(input?.projectId, signal)).current)
+  orca.panels.handle('boardViews', async (input, { signal }) => (await projectViews(input, signal)).current)
   orca.panels.handle('changeBoardViews', (input, { signal }) => change(async () => {
-    const views = await projectViews(input?.projectId, signal)
+    const views = await projectViews(input, signal)
     const saved = await views.update(input.revision, input.change)
-    orca.panels.post('boardViews.changed', { projectId: input.projectId, revision: saved.revision })
+    const { projectId, connectionId } = input
+    if (views.current !== saved) orca.panels.post('boardViews.changed', { projectId, connectionId, revision: saved.revision })
     return saved
   }))
 

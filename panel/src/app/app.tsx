@@ -63,6 +63,8 @@ export function App() {
   useEffect(() => {
     void load();
     const subscription = window.orca?.plugin?.on("connection.changed", () => {
+      // Invalidate the previous account before asking for the next one.
+      setConnection(undefined);
       if (!pendingEdit.current) void load();
     });
     return () => {
@@ -119,6 +121,7 @@ export function App() {
                 key={revision}
                 settingsOpen={settings}
                 initialProject={connection.projectId}
+                connectionId={connection.connectionId}
                 linkRevision={linkRevision}
                 draftScope={connection.themeScope || "default"}
                 appearance={appearance}
@@ -142,6 +145,7 @@ const backlog: TaskColumn[] = [
 function TaskDesk({
   settingsOpen,
   initialProject,
+  connectionId,
   linkRevision,
   draftScope,
   appearance,
@@ -150,6 +154,7 @@ function TaskDesk({
 }: {
   settingsOpen: boolean;
   initialProject: string;
+  connectionId: string;
   linkRevision: number;
   draftScope: string;
   appearance: ReturnType<typeof useTheme>;
@@ -219,11 +224,11 @@ function TaskDesk({
   const [editing, setEditing] = useState(false);
   const pendingAction = usePendingActions();
   const navigation = useWorkspaceNavigation(
-    catalog.projects, projectId, busy || editing || viewEditing || settingsOpen || pendingAction, follow,
+    catalog.projects, projectId, busy, editing || viewEditing || settingsOpen || pendingAction, follow,
   );
 
   const treeTasks = useTreeTasks(projectId, navigation.tree);
-  const views = useBoardViews(projectId, treeTasks, setViewEditing);
+  const views = useBoardViews(connectionId, projectId, treeTasks, setViewEditing);
   const { query, board, visit } = views;
 
   async function loadTasks(id: string, manual: boolean, linkedTaskId?: string) {
@@ -392,7 +397,7 @@ function TaskDesk({
         <TaskToolbar
           projects={catalog.projects}
           projectId={projectId}
-          busy={busy || views.loading}
+          busy={busy || views.loading || viewEditing}
           scope={scope}
           query={text}
           onQuery={(value) => {

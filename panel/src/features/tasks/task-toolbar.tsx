@@ -149,6 +149,7 @@ export function TaskToolbar({
             <button
               key={id}
               type="button"
+              disabled={busy}
               aria-pressed={scope === id}
               className={cn(
                 segmentedItemClass,
@@ -175,6 +176,7 @@ export function TaskToolbar({
               ref={inputRef}
               autoFocus
               type="search"
+              disabled={busy}
               size="sm"
               maxLength={256}
               aria-label="Поиск по названию или номеру задачи"
@@ -199,6 +201,7 @@ export function TaskToolbar({
             />
             {query && (
               <IconButton
+                disabled={busy}
                 label="Очистить поиск"
                 className="absolute top-0 right-0 size-7"
                 onClick={() => {
@@ -213,6 +216,7 @@ export function TaskToolbar({
         ) : (
           <IconButton
             ref={searchButtonRef}
+            disabled={busy}
             label="Поиск задач"
             className="ml-auto size-7"
             aria-expanded={false}
@@ -222,6 +226,7 @@ export function TaskToolbar({
           </IconButton>
         )}
         <IconButton
+          disabled={busy}
           label="Мои задачи"
           className={cn(
             "size-7",

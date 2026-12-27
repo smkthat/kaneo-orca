@@ -1,5 +1,5 @@
 // Run in a fresh tab before the panel starts, without a live Orca or Kaneo.
-export function installOrca({ partial = false, rows, boardTree = false, workspace = false, pin = "", theme = "dark", manual = "feature/{id}", pattern = "kaneo/{number}" } = {}) {
+export function installOrca({ partial = false, rows, delayViews = false, boardTree = false, workspace = false, pin = "", theme = "dark", manual = "feature/{id}", pattern = "kaneo/{number}" } = {}) {
   const project = {
     id: "p",
     name: "Сервис",
@@ -68,6 +68,13 @@ export function installOrca({ partial = false, rows, boardTree = false, workspac
   }
   const fixture = {
     manual: [],
+    delayViews, connectionId: "a",
+    reconnect() {
+      fixture.connectionId = "b";
+      fixture.delayState = true;
+      emit("connection.changed", {});
+      fixture.changeBoard();
+    },
     loaded: [],
     snapshots: 0,
     views, boardWrites: [], reverseReads: 0,
@@ -76,7 +83,7 @@ export function installOrca({ partial = false, rows, boardTree = false, workspac
       const current = board("p");
       current.pinned = ["t2"];
       current.revision += "1";
-      emit("boardViews.changed", { projectId: "p", revision: current.revision });
+      emit("boardViews.changed", { connectionId: fixture.connectionId, projectId: "p", revision: current.revision });
     },
     conflict() { revision++; },
     preferences,
@@ -133,7 +140,9 @@ export function installOrca({ partial = false, rows, boardTree = false, workspac
       async request(name, input, options) {
         switch (name) {
           case "state":
+            if (fixture.delayState) await new Promise(resolve => { fixture.finishState = resolve; });
             return {
+              connectionId: fixture.connectionId,
               account: "Ирина",
               connected: true,
               apiUrl: "https://demo.invalid/api",
@@ -145,11 +154,16 @@ export function installOrca({ partial = false, rows, boardTree = false, workspac
               fixture.delayViews = false;
               await new Promise(resolve => { fixture.finishRead = resolve; });
             }
+            if (fixture.delayState && input.connectionId !== fixture.connectionId) fixture.unexpected.push(name);
             return structuredClone(board(input.projectId));
           case "changeBoardViews": {
             fixture.boardWrites.push(input.change.kind);
             const current = board(input.projectId);
-            if (input.revision !== current.revision) throw new Error("Выборки изменились.");
+            if (fixture.hold === input.change.kind) {
+              fixture.hold = "";
+              await new Promise(resolve => { fixture.resumeWrite = resolve; });
+            }
+            if (input.change.kind !== "visit" && input.revision !== current.revision) throw new Error("Выборки изменились.");
             const change = input.change;
             const id = change.taskId;
             const present = current.pinned.includes(id);
@@ -166,7 +180,7 @@ export function installOrca({ partial = false, rows, boardTree = false, workspac
             if (change.kind === "default") current.defaultId = change.id;
             current.revision = String(Number(current.revision) + 1);
             sessionStorage.setItem("views", JSON.stringify(views));
-            emit("boardViews.changed", { projectId: input.projectId, revision: current.revision });
+            emit("boardViews.changed", { connectionId: fixture.connectionId, projectId: input.projectId, revision: current.revision });
             return structuredClone(current);
           }
           case "linkedTasks":

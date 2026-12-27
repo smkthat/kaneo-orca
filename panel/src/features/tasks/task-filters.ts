@@ -10,11 +10,15 @@ type FilterContext = {
 
 export const priorities = ["urgent", "high", "medium", "low", "no-priority"];
 
+/** Parse calendar dates in local time for both the display and the filter. */
+export function localDeadline(value: TaskRow["dueDate"]) {
+  if (!value) return null;
+  const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? value + "T00:00:00" : value);
+  return Number.isFinite(date.getTime()) ? date : null;
+}
+
 function dueTime(value: TaskRow["dueDate"]) {
-  if (!value) return Infinity;
-  // Date-only values belong to the local calendar, unlike ISO instants.
-  const time = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(value) ? value + "T00:00:00" : value);
-  return Number.isFinite(time) ? time : Infinity;
+  return localDeadline(value)?.getTime() ?? Infinity;
 }
 
 function deadlineFilter(due: WorkflowQuery["due"], columns: TaskColumn[], now: Date) {

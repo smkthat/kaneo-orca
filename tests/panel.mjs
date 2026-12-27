@@ -767,6 +767,67 @@ async function checkTreeLinks(browser, width) {
   await page.close();
 }
 
+/** Hold a read, a write and an account refresh independently to exercise cross-panel ordering. */
+async function checkViewDelays(browser) {
+  const page = await browser.newPage({ viewport: { width: 1180, height: 900 }, timezoneId: "America/Los_Angeles" });
+  page.setDefaultTimeout(5000);
+  await page.route("**/*", servePanel);
+  await page.addInitScript(installOrca, { workspace: true, delayViews: true, rows: [
+    { title: "Срок", dueDate: "2026-03-07" }, { title: "Момент", dueDate: "2026-03-07T01:00:00Z" },
+  ] });
+  await page.goto(origin);
+  const mine = button(page, "Мои задачи");
+  await page.waitForFunction(() => !!window.fixture.finishRead);
+  for (const name of ["Поиск задач", "Мои задачи", "Все"]) assert.ok(await button(page, name).isDisabled());
+  await page.evaluate(() => window.fixture.finishRead());
+  await page.getByRole("heading", { name: "Срок" }).waitFor();
+  const dates = page.locator("time[datetime='2026-03-07']");
+  assert.equal(await dates.count(), 2);
+  for (const date of await dates.allTextContents()) assert.match(date, /^7\D/);
+  assert.match(await page.locator("time[datetime*='T01']").textContent(), /^6\D/);
+  await page.evaluate(() => { window.fixture.hold = "create"; });
+  await button(page, "Сохранить выборку").click();
+  await page.getByRole("textbox", { name: "Название выборки" }).fill("Старая");
+  await button(page, "Сохранить").click();
+  await page.waitForFunction(() => !!window.fixture.resumeWrite);
+  assert.ok(await mine.isDisabled());
+  await page.evaluate(() => window.fixture.resumeWrite());
+  await button(page, "Старая").waitFor();
+  await button(page, "Управление выборками").click();
+  await page.evaluate(() => {
+    window.fixture.delayViews = true;
+    window.fixture.finishRead = null;
+    window.fixture.views.p.views[0].name = "Новая";
+    window.fixture.changeBoard();
+  });
+  await page.waitForFunction(() => !!window.fixture.finishRead);
+  await button(page, "Удалить Старая").click();
+  await button(page, "Удалить").click();
+  await page.evaluate(() => window.fixture.finishRead());
+  await page.getByText(/Выборки изменились|Выборка изменилась/).first().waitFor();
+  assert.equal(await page.evaluate(() => window.fixture.views.p.views[0]?.name), "Новая");
+  await button(page, "Отмена").click();
+  await page.evaluate(() => {
+    window.fixture.hold = "query";
+    window.fixture.resumeWrite = null;
+  });
+  await mine.click();
+  await page.waitForFunction(() => !!window.fixture.resumeWrite);
+  await openTask(page, "Момент");
+  const project = page.locator(".task-pane").getByRole("combobox", { name: "Проект", exact: true });
+  await project.click();
+  await page.getByRole("option", { name: "Планирование" }).click();
+  await project.getByText("Планирование").waitFor();
+  await page.evaluate(() => window.fixture.resumeWrite());
+  await page.waitForFunction(() => window.fixture.views.p.recent[0] === "t2");
+  assert.deepEqual(await page.evaluate(() => window.fixture.views.q.recent), []);
+  await page.evaluate(() => window.fixture.reconnect());
+  await page.waitForFunction(() => !!window.fixture.finishState);
+  await mine.waitFor({ state: "hidden" });
+  assert.deepEqual(await page.evaluate(() => window.fixture.unexpected), []);
+  await page.close();
+}
+
 /** Delay the external refresh so that both panels act on the same initially empty star. */
 async function checkConcurrentViews(browser) {
   const page = await browser.newPage({ viewport: { width: 1180, height: 900 }, reducedMotion: "reduce" });
@@ -790,8 +851,10 @@ async function checkConcurrentViews(browser) {
   await page.evaluate(() => window.fixture.finishRead());
   await button(page, "Убрать из избранного").waitFor();
   assert.deepEqual(await page.evaluate(() => window.fixture.views.p.pinned), ["t2"]);
+  await button(page, "Привязать дерево").click();
   await page.evaluate(() => window.fixture.focus("ambiguous"));
   await page.waitForFunction(() => window.fixture.views.p.query.quick === "all");
+  await button(page, "Отмена").waitFor();
   assert.equal(await tree.isDisabled(), true);
   await page.close();
 }
@@ -938,6 +1001,7 @@ async function checkBoardViews(browser, width) {
 
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
+  await checkViewDelays(browser);
   await checkConcurrentViews(browser);
   await checkViewNavigation(browser);
   for (const width of [320, 1180]) await checkBoardViews(browser, width);

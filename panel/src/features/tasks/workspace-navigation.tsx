@@ -52,9 +52,11 @@ function Question({ prompt, answer, saving }: {
 export function useWorkspaceNavigation(
   projects: ProjectRef[],
   current: string,
+  busy: boolean,
   blocked: boolean,
   navigate: (id: string, signal: AbortSignal) => Promise<void>,
 ) {
+  const trackingTree = useRef(false);
   const [focus, setFocus] = useState<FocusSnapshot | null>();
   const [prefs, setPrefs] = useState<WorkflowPreferences>();
   const [prompt, setPrompt] = useState<Prompt>();
@@ -92,7 +94,11 @@ export function useWorkspaceNavigation(
       const settings = await request("workflowPreferences", undefined, { signal });
       if (signal.aborted) return;
       setPrefs(settings);
-      if (blocked) return;
+      if (busy) return;
+      if (blocked && !trackingTree.current) {
+        setFocus(null);
+        return;
+      }
       if (settings.pin && !projects.some(project => project.id === settings.pin)) {
         setFocus(null);
         setWarning("Закреплённый проект недоступен. Открепите его или обновите список.");
@@ -101,14 +107,15 @@ export function useWorkspaceNavigation(
       if (!projects.length) return;
       if (settings.pin && settings.pin !== current) {
         setFocus(null);
-        await navigate(settings.pin, signal);
+        if (!blocked) await navigate(settings.pin, signal);
         return;
       }
       const snapshot: FocusSnapshot = await request("workspaceContext", undefined, { signal, timeoutMs: 110000 });
       if (signal.aborted || (epoch.current !== undefined && epoch.current > snapshot.focusEpoch)) return;
       epoch.current = snapshot.focusEpoch;
+      trackingTree.current = !!snapshot.tree;
       setFocus(snapshot);
-      if (settings.pin || (current && snapshot.manualProjectId === current)) return;
+      if (blocked || settings.pin || (current && snapshot.manualProjectId === current)) return;
       const { match, revision } = snapshot;
       if (match.kind === "ambiguous") {
         setWarning("Подходят несколько проектов. Выберите проект вручную.");
@@ -137,7 +144,7 @@ export function useWorkspaceNavigation(
       }
     });
     return () => controller.abort();
-  }, [projects, current, generation, blocked, navigate, saving]);
+  }, [projects, current, generation, busy, blocked, navigate, saving]);
 
   async function save(change: WorkflowChange | (() => Promise<unknown>)) {
     if (!prefs || saving) return;

@@ -7,6 +7,7 @@ import { describeError, request } from "../../integration/orca/bridge";
 
 type Session = {
   projectId: string;
+  connectionId: string;
   current?: BoardViews;
   queue: Promise<void>;
   generation: number;
@@ -53,7 +54,7 @@ export function useTreeTasks(projectId: string, tree: TreeRef | null | undefined
 }
 
 /** Serialize gestures within this panel. A stale snapshot cancels queued writes, never replays them. */
-export function useBoardViews(projectId: string, tree: string[] | null | undefined, setEditing: (value: boolean) => void) {
+export function useBoardViews(connectionId: string, projectId: string, tree: string[] | null | undefined, setEditing: (value: boolean) => void) {
   const session = useRef<Session | null>(null);
   const [board, setBoard] = useState<BoardViews>();
   const [selection, setSelection] = useState(empty);
@@ -63,7 +64,8 @@ export function useBoardViews(projectId: string, tree: string[] | null | undefin
 
   const read = useCallback(async (state: Session, initial: boolean) => {
     try {
-      const current = await request("boardViews", { projectId: state.projectId });
+      const { connectionId, projectId } = state;
+      const current = await request("boardViews", { connectionId, projectId });
       if (state !== session.current) return;
       state.current = current;
       setBoard(current);
@@ -87,11 +89,11 @@ export function useBoardViews(projectId: string, tree: string[] | null | undefin
     setSelection(empty());
     setLoading(!!projectId);
     if (!projectId) return;
-    const state: Session = { projectId, queue: Promise.resolve(), generation: 0, editing: false };
+    const state: Session = { projectId, connectionId, queue: Promise.resolve(), generation: 0, editing: false };
     session.current = state;
     state.queue = read(state, true);
     const subscription = window.orca?.plugin?.on("boardViews.changed", event => {
-      if (event.projectId !== projectId) return;
+      if (event.projectId !== projectId || event.connectionId !== connectionId) return;
       state.queue = state.queue.then(async () => {
         if (state !== session.current || event.revision === state.current?.revision) return;
         if (state.editing) {
@@ -105,17 +107,20 @@ export function useBoardViews(projectId: string, tree: string[] | null | undefin
       session.current = null;
       subscription?.dispose();
     };
-  }, [projectId, refresh, read, setEditing]);
+  }, [connectionId, projectId, refresh, read, setEditing]);
 
-  const save = useCallback((change: BoardChange) => {
+  const save = useCallback((change: BoardChange, seenRevision?: string) => {
     const state = session.current;
     if (!state) return Promise.resolve(false);
     const generation = state.generation;
     const result = state.queue.then(async () => {
-      if (state !== session.current || !state.current || generation !== state.generation) return false;
+      // A completed visit belongs to its original board even after the panel moves on.
+      if (change.kind !== "visit" &&
+          (state !== session.current || !state.current || generation !== state.generation)) return false;
       try {
         const updated = await request("changeBoardViews", {
-          projectId: state.projectId, revision: state.current.revision, change,
+          projectId: state.projectId, connectionId: state.connectionId,
+          revision: seenRevision ?? state.current?.revision ?? "", change,
         });
         if (state !== session.current) return false;
         state.current = updated;
@@ -173,7 +178,8 @@ export function useBoardViews(projectId: string, tree: string[] | null | undefin
       }
       setEditing(open);
     }, [setEditing, read]),
-    onManage: (change: ViewAction) => save(change),
+    // A queued refresh cannot authorize deleting or renaming a view the user has not seen.
+    onManage: (change: ViewAction) => save(change, change.kind === "create" ? undefined : board?.revision),
     onQuery: (next: WorkflowQuery) => choose({ query: next, activeId: "" }),
     onView: (id: string) => { if (board) choose(selectView(board, selection.activeId, id)); },
     favorite: (taskId: string) => void save({ kind: "favorite", taskId, pinned: !board?.pinned.includes(taskId) }),

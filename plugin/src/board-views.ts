@@ -32,7 +32,8 @@ export async function readViews(storage: OrcaWorkerApi['storage'], account: stri
   const current = stamp({ ...board, query: checked(board.query) })
 
   async function update(expected: string, change: BoardChange) {
-    if (expected !== current.revision) throw new Error('Выборки изменились. Проверьте актуальные данные.')
+    // Each successful visit appends to the latest history under the worker's connection lock.
+    if (change?.kind !== 'visit' && expected !== current.revision) throw new Error('Выборки изменились. Проверьте актуальные данные.')
     const next = { ...board, revision: randomUUID() }
     switch (change?.kind) {
       case 'query':

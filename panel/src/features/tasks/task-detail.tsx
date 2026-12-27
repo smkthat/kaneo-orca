@@ -1,3 +1,4 @@
+import { localDeadline } from "./task-filters";
 import { CalendarDays, GitBranch, MessageSquareShare, Tag } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { propertyChipClass } from "@/components/custom-fields/property-chip-class";
@@ -158,7 +159,7 @@ export function TaskDetail({
     isFinal: false,
     position: 0,
   };
-  const dueDate = task?.dueDate ? new Date(task.dueDate) : null;
+  const dueDate = localDeadline(task?.dueDate);
   const labels =
     task?.labelDetails ?? task?.labels.map((name) => ({ id: name, name, color: "" })) ?? [];
   function close(message = "") {
@@ -224,7 +225,7 @@ export function TaskDetail({
                 {task.assignee || "Без исполнителя"}
               </span>
             </span>
-            {dueDate && Number.isFinite(dueDate.getTime()) && (
+            {dueDate && (
               <span className={detailChip} aria-label="Срок">
                 <CalendarDays aria-hidden className="text-muted-foreground" />
                 <time dateTime={task.dueDate ?? undefined}>{dueDateFormatter.format(dueDate)}</time>
