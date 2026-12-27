@@ -62,22 +62,26 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
   const [readError, setReadError] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const [refresh, setRefresh] = useState(0);
+
+  // A visit may return the first complete snapshot after the startup read failed.
+  const accept = useCallback((state: Session, current: BoardViews) => {
+    state.current = current;
+    if (state !== session.current) return false;
+    setBoard(current);
+    setReadError("");
+    if (!state.initialized) {
+      setSelection(startupView(current));
+      state.initialized = true;
+    } else {
+      setSelection(old => !old.activeId || current.views.some(v => v.id === old.activeId) ? old : { ...old, activeId: "" });
+    }
+    return true;
+  }, []);
 
   const read = useCallback(async (state: Session) => {
     try {
       const { connectionId, projectId } = state;
-      const current = await request("boardViews", { connectionId, projectId });
-      if (state !== session.current) return;
-      state.current = current;
-      setBoard(current);
-      setReadError("");
-      if (!state.initialized) {
-        setSelection(startupView(current));
-        state.initialized = true;
-      } else {
-        setSelection(old => current.views.some(v => v.id === old.activeId) ? old : { ...old, activeId: "" });
-      }
+      accept(state, await request("boardViews", { connectionId, projectId }));
     } catch (cause) {
       if (state === session.current) {
         state.current = undefined;
@@ -87,7 +91,16 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
     } finally {
       if (state === session.current) setLoading(false);
     }
-  }, []);
+  }, [accept]);
+
+  function retry() {
+    const state = session.current;
+    if (!state || loading) return;
+    setLoading(true);
+    state.queue = state.queue.then(() => {
+      if (state === session.current) return read(state);
+    });
+  }
 
   useLayoutEffect(() => {
     setBoard(undefined);
@@ -115,7 +128,7 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
       session.current = null;
       subscription?.dispose();
     };
-  }, [connectionId, projectId, refresh, read, setEditing]);
+  }, [connectionId, projectId, read, setEditing]);
 
   const save = useCallback((action: BoardChange | "clearTree", seenRevision?: string) => {
     const state = session.current;
@@ -135,16 +148,11 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
           projectId: state.projectId, connectionId: state.connectionId,
           revision: seenRevision ?? state.current?.revision ?? "", change,
         });
-        state.current = updated;
-        if (state !== session.current) return false;
-        setBoard(updated);
-        setReadError("");
+        if (!accept(state, updated)) return false;
         setError("");
         if (change.kind === "create") {
           const activeId = updated.views.at(-1)?.id ?? "";
           setSelection(old => ({ ...old, activeId }));
-        } else if (change.kind === "delete") {
-          setSelection(old => old.activeId === change.id ? { ...old, activeId: "" } : old);
         }
         return true;
       } catch (cause) {
@@ -157,7 +165,7 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
     });
     state.queue = result.then(() => {});
     return result;
-  }, [read]);
+  }, [accept, read]);
 
   const query = withTree(selection.query, tree);
   useLayoutEffect(() => {
@@ -178,7 +186,7 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
 
   return {
     board, query, loading, error: readError || error, activeId: selection.activeId,
-    retry: () => setRefresh(n => n + 1),
+    retry,
     onEditing: useCallback((open: boolean) => {
       const state = session.current;
       if (state) {

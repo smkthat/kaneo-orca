@@ -981,6 +981,19 @@ async function checkReadRecovery(browser) {
   });
   await error.waitFor({ state: "hidden" });
   assert.equal(await mine.getAttribute("aria-pressed"), "false");
+  await button(page, "Поиск задач").click();
+  const search = page.getByRole("searchbox");
+  await search.fill("APP-1");
+  await page.evaluate(() => {
+    window.fixture.failViews = true;
+    window.fixture.changeBoard(true);
+  });
+  await error.waitFor();
+  await page.evaluate(() => { window.fixture.failViews = false; });
+  await button(page, "Повторить").click();
+  await error.waitFor({ state: "hidden" });
+  assert.equal(await mine.getAttribute("aria-pressed"), "false");
+  assert.equal(await search.inputValue(), "APP-1");
   await button(page, "Настройки").click();
   await page.getByRole("tab", { name: "Привязки проектов" }).click();
   await page.getByRole("combobox", { name: "Общий режим" }).waitFor();
@@ -995,6 +1008,19 @@ async function checkReadRecovery(browser) {
     window.fixture.lateEvent();
   });
   await message.waitFor({ state: "hidden" });
+  // The visit receipt can bring back the first valid board before any change event.
+  await page.evaluate(() => {
+    const saved = JSON.parse(sessionStorage.getItem("views"));
+    saved.p.query.mine = true;
+    sessionStorage.setItem("views", JSON.stringify(saved));
+  });
+  await page.reload();
+  await error.waitFor();
+  await page.evaluate(() => { window.fixture.failViews = false; });
+  await openTask(page, "Проверить сборку");
+  await page.waitForFunction(() => window.fixture.views.p.recent[0] === "t1");
+  await error.waitFor({ state: "hidden" });
+  assert.equal(await mine.getAttribute("aria-pressed"), "true");
   await page.close();
 }
 
