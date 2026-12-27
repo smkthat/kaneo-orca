@@ -103,9 +103,13 @@ test('commands still reach the panel without the status bar API', async () => {
 test('an incomplete workspace API leaves manual selection available without opening the panel', async () => {
   const app = await setup({ missingMethod: 'workspace.list' })
   try {
+    app.state.secondProject = true
+    await app.worker.request('projects')
     assert.equal((await app.worker.request('workspaceContext')).tree, null)
     assert.match(String(await app.worker.command('kaneo.primary')), /вручную/)
-    assert.equal((await app.worker.request('state')).projectId, 'p')
+    await app.worker.request('selectProject', { projectId: 'q' })
+    assert.equal((await app.worker.request('state')).projectId, 'q')
+    assert.equal((await app.worker.request('workspaceContext')).manualProjectId, 'q')
     assert.equal(app.host.callsOf('workspace.readContext').length, 0)
     assert.equal(app.host.callsOf('workspace.list').length, 0)
     assert.equal(app.state.opens, 0)

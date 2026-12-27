@@ -454,12 +454,15 @@ mode and result per step. Do not send messages or create worktrees.
 1. [Upgrade](#upgrade-and-rollback) the installed 0.3.0 copy. Check
    approval and version, restart Orca and load B. Refresh the board and
    verify the imported link appears exactly once.
-2. With A open and **Спрашивать** enabled, switch to B's tree and choose
-   **Остаться**. Switch away and back, then choose **Переключиться**.
-   The board should change to B only on the second attempt.
-3. Save a default view with a status, a quick filter and search text.
-   Restart. Verify the filters return with empty search. Reselect the
-   active view to reset it, then select it again to restore the text.
+2. Open A manually. With **Спрашивать** enabled for B, switch to B's tree
+   and choose **Остаться**. Switch away and back, then choose **Переключиться**.
+   Leave **Запомнить для этого проекта** unchecked both times. The board
+   should change to B only on the second attempt.
+3. In B, save a default view with a status, a quick filter and search text.
+   Restart Orca. A one-time switch does not replace the last manual choice.
+   If A opens, confirm the switch to B again or select B manually. Check
+   that B's filters return with empty search. Reselect the active view to
+   reset it, then select it again to restore the text.
 4. Reset the view and link the two other tasks to B's tree. Verify the
    primary key and `+2`. Start unlinking the primary and cancel. Check
    that all links remain. Repeat, choose a replacement and confirm.
