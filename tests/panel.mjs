@@ -891,6 +891,20 @@ async function checkConcurrentViews(browser) {
   await page.getByRole("heading", { name: "Разобрать отзывы" }).waitFor();
   assert.equal(await tree.getAttribute("aria-pressed"), "true");
   assert.equal(await page.evaluate(() => window.fixture.views.p.query.quick), "activeTree");
+  // Another panel is creating a worktree. The current focus is still known.
+  await page.evaluate(() => {
+    window.fixture.checkedProject = undefined;
+    window.fixture.treeWarning = "Orca создаёт рабочее дерево…";
+    window.fixture.notifyLinks();
+  });
+  await tree.and(page.locator(":disabled")).waitFor();
+  assert.equal(await page.evaluate(() => window.fixture.views.p.query.quick), "activeTree");
+  await page.evaluate(() => {
+    window.fixture.treeWarning = "";
+    window.fixture.notifyLinks();
+  });
+  await page.getByRole("heading", { name: "Разобрать отзывы" }).waitFor();
+  assert.equal(await tree.getAttribute("aria-pressed"), "true");
   await page.evaluate(() => {
     window.fixture.delayViews = true;
     window.fixture.changeBoard();
@@ -1300,6 +1314,7 @@ async function checkActiveNavigation(browser, width, theme) {
 
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
+  await checkConcurrentViews(browser);
   await checkReadRecovery(browser);
   await checkAcceptedWhileInSettings(browser);
   for (const width of [320, 390, 1100, 1180]) {
@@ -1307,7 +1322,6 @@ try {
   }
   for (const changeMine of [false, true]) await checkDeferredTreeReset(browser, changeMine);
   await checkViewDelays(browser);
-  await checkConcurrentViews(browser);
   await checkViewNavigation(browser);
   for (const width of [320, 1180]) await checkBoardViews(browser, width);
   await checkLinkNavigation(browser);

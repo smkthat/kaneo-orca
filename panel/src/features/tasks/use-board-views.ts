@@ -22,7 +22,7 @@ function empty() {
 }
 
 /** Resolve one reverse index entry for the board. Never query individual cards to build a filter. */
-export function useTreeTasks(projectId: string, tree: TreeRef | null | undefined) {
+function useTreeTasks(projectId: string, tree: TreeRef | null | undefined) {
   const [tasks, setTasks] = useState<string[] | null>();
   useLayoutEffect(() => {
     if (!tree) {
@@ -56,7 +56,8 @@ export function useTreeTasks(projectId: string, tree: TreeRef | null | undefined
 }
 
 /** Serialize gestures within this panel. A stale snapshot cancels queued writes, never replays them. */
-export function useBoardViews(connectionId: string, projectId: string, tree: string[] | null | undefined, setEditing: (value: boolean) => void) {
+export function useBoardViews(connectionId: string, projectId: string, focus: TreeRef | null | undefined, setEditing: (value: boolean) => void) {
+  const tree = useTreeTasks(projectId, focus);
   const session = useRef<Session | null>(null);
   const [board, setBoard] = useState<BoardViews>();
   const [selection, setSelection] = useState(empty);
@@ -173,11 +174,12 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
 
   const query = withTree(selection.query, tree);
   useLayoutEffect(() => {
-    if (query === selection.query) return;
+    // Incomplete link reads suspend the filter. Only a lost workspace focus can clear it.
+    if (focus !== null || query === selection.query) return;
     setSelection({ ...selection, query });
     // Clear the last ad hoc tree filter, leaving named views and other conditions intact.
     if (!selection.activeId) void save("clearTree");
-  }, [query, selection, save]);
+  }, [focus, query, selection, save]);
 
   function choose(next: ReturnType<typeof empty>) {
     const normalized = withTree(next.query, tree);
@@ -196,7 +198,7 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
   }
 
   return {
-    board, query, loading, error: readError || error, activeId: selection.activeId,
+    board, query, treeTasks: tree, loading, error: readError || error, activeId: selection.activeId,
     retry,
     onEditing: useCallback((open: boolean) => {
       const state = session.current;

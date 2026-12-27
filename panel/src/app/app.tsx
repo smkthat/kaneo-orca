@@ -21,7 +21,7 @@ import { TaskList } from "../features/tasks/task-list";
 import { refreshTask } from "../../../plugin/src/board-query";
 import { filterTasks } from "../features/tasks/task-filters";
 import { TaskFilterControls } from "../features/tasks/task-filter-controls";
-import { useBoardViews, useTreeTasks } from "../features/tasks/use-board-views";
+import { useBoardViews } from "../features/tasks/use-board-views";
 import { TaskToolbar } from "../features/tasks/task-toolbar";
 import { describeError, request } from "../integration/orca/bridge";
 import { useTheme } from "../theme/theme";
@@ -246,9 +246,8 @@ function TaskDesk({
     catalog.projects, projectId, busy, editing || viewEditing || settingsOpen || pendingAction, follow,
   );
 
-  const treeTasks = useTreeTasks(projectId, navigation.tree);
-  const views = useBoardViews(connectionId, projectId, treeTasks, setViewEditing);
-  const { query, board, visit } = views;
+  const views = useBoardViews(connectionId, projectId, navigation.tree, setViewEditing);
+  const { query, board, visit, treeTasks } = views;
 
   async function loadTasks(id: string, manual: boolean, linkedTaskId?: string) {
     if (manual) navigation.manual();

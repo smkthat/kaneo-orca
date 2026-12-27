@@ -2,9 +2,9 @@
 title: "Kaneo for Orca changelog"
 description: "User-visible changes to the Kaneo plugin for Orca."
 status: active
-version: "1.11.0"
+version: "1.12.0"
 date: "2026-12-27"
-reason: "Include the project-specific filter and saved view recovery corrections in the candidate."
+reason: "Record automatic recovery of the tree filter after a temporary interruption."
 tags: [orca, kaneo, reference]
 ---
 
@@ -55,7 +55,8 @@ the installed plugin and development mode.
   before retrying. Keep known links available during imports, refresh task
   keys and retain accepted navigation and open link edits. Restore filters
   after read failures without losing new input. Keep the active tree filter
-  on a verified board during incomplete imports elsewhere.
+  on a verified board during incomplete imports elsewhere and restore it
+  after temporary interruptions.
   [#9](https://github.com/smkthat/kaneo-orca/pull/9)
 - Place search to the left of the My Tasks filter in the task list toolbar.
 - Let task labels use available row space when the title is short or the

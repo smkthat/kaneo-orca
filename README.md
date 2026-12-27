@@ -2,9 +2,9 @@
 title: "Kaneo for Orca"
 description: "Install the panel, browse Kaneo tasks and send instructions to an Orca agent."
 status: draft
-version: "0.19.0"
+version: "0.20.0"
 date: "2026-12-27"
-reason: "Clarify project checks, restored filters, saved keys and the limits of worktree recovery."
+reason: "Describe temporary filter suspension and warnings that persist after a successful link save."
 tags: [orca, kaneo, reference]
 ---
 
@@ -147,10 +147,11 @@ Use one quick filter at a time. Star a card to add it to **Избранное**.
 **Недавние** lists the last 12 distinct cards you successfully opened
 yourself, newest first. **С этим деревом** shows confirmed links to the
 active local worktree. A failed import in another project does not clear
-this filter on a verified board. The panel disables this filter if it cannot verify
-the tree or the tree belongs to another project. The cross next to these
-icons clears only the quick filter. You can still open a hidden task
-from another card.
+this filter on a verified board. While links are being checked or another
+panel is creating a tree, the filter may pause. It resumes when the links
+are available again. Losing the active tree or switching to a different
+project clears the quick filter. The cross next to the icons clears only
+the quick filter. You can still open a hidden task from another card.
 
 Choose **Сохранить выборку** and enter a name. In **Управление выборками**,
 rename or delete a view, set a default or remove it. On startup the panel
@@ -301,9 +302,13 @@ the warning can persist and block search on affected trees. Restore access
 and reopen the card to confirm the outcome. A private note outside the
 plugin cannot clear its recovery record.
 
-The worktree check ends once the link is saved. Agent launch and message
-delivery can still be uncertain. Check the existing tree, agent and chat
-in Orca before trying again, even if another panel allows creation.
+If saving the link succeeds but clearing the recovery record fails, the
+warning and creation block remain. Verify the link in Orca. Once storage
+is available, use **Я проверил связь** to clear the record.
+
+Agent launch and message delivery can still be uncertain after linking.
+Check the existing tree, agent and chat in Orca before trying again, even
+if another panel allows creation.
 
 ## Manage worktree links
 
