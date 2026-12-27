@@ -2,9 +2,9 @@
 title: "Kaneo for Orca"
 description: "Install the panel, browse Kaneo tasks and send instructions to an Orca agent."
 status: draft
-version: "0.14.0"
+version: "0.15.0"
 date: "2026-12-27"
-reason: "Document active worktree commands, status and returning to a pinned board."
+reason: "Document candidate approval, rollback and separate installed and development checks."
 tags: [orca, kaneo, reference]
 ---
 
@@ -18,8 +18,9 @@ To edit a task, open it in Kaneo or ask an agent to make the change.
 The agent looks up the task by ID or URL using its own MCP server, CLI,
 SDK or another tool it can access.
 
-The panel currently uses Russian labels. This guide includes the labels
-you need to find the controls.
+This guide covers the [unreleased 0.4.0 candidate](CHANGELOG.md#unreleased).
+The panel uses Russian labels. See the [verification limits](#test-coverage-and-limits)
+and [manual checklist](#manual-acceptance) before testing an upgrade.
 
 ## Install or update
 
@@ -29,7 +30,8 @@ Use `orca` on macOS and replace it with `orca-ide` on Linux throughout
 this guide. For a custom installation, set `ORCA_CLI_COMMAND` in Orca's
 environment to the executable path without arguments.
 
-Extract the ZIP to a directory you can keep. From the directory containing
+Compare the ZIP's SHA-256 with the checksum supplied for this candidate.
+Extract it to a directory you can keep. From the directory containing
 `plugin/`, inspect the manifest, content hash and requested permissions.
 
 ```bash
@@ -38,8 +40,9 @@ orca plugin inspect ./plugin --json
 
 The trusted worker runs commands as your OS user. It stores connection
 details and confirmed project links in `secrets:own`. It uses `storage:own`
-for the theme, worktree links, switching preferences, pinned project and
-hidden suggestions. Verify the source before approving installation.
+for the theme, worktree links, switching preferences, pinned project,
+hidden suggestions, saved views, favorites and recent tasks. Verify the
+source before approving installation.
 
 ```bash
 orca plugin install ./plugin --json
@@ -53,27 +56,39 @@ after installation.
 orca plugin open local.kaneo --panel kaneo --json
 ```
 
-To update a folder installation, keep a separate copy of the old folder
-for rollback. Replace the entire `plugin/` directory at its original path
-with the new version. Copy the update into Orca and check the installed version.
+### Upgrade and rollback
+
+For a folder installation, first unload any [development folder](#development-mode)
+that overrides the installed copy. Back up the previous `plugin/` folder
+before replacing it at its original path. Use the plugin key
+from `orca plugin list --json` in the CLI examples if it differs from
+`local.kaneo`. Copy the update into Orca and check its version and status.
 
 ```bash
 orca plugin update local.kaneo --json
 orca plugin list --json
 ```
 
-The [unreleased update](CHANGELOG.md#unreleased) adds `workspace:read`
-and subscribes to `workspace.changed` so the panel can
-[follow the active worktree](#switch-projects-with-orca). When upgrading
-from 0.3.0, approve the new permissions. Kaneo access remains read-only.
+Upgrading from 0.3.0 requires renewed approval. Review `workspace:read`
+and the `workspace.changed` subscription for [project switching](#switch-projects-with-orca),
+the status item and the two
+[worktree commands](#open-tasks-from-a-worktree). Kaneo remains read-only.
 
-If `needsReconsent` is `true`, run `orca plugin enable local.kaneo --json`.
-Review the permissions and the new fingerprint before following Orca's
-approval instructions. Run `orca plugin list --json` again to verify that
-the plugin is enabled.
+- If update returns `approval_required`, the previous version remains
+  installed. Check the requested access and fingerprint, then use the
+  **update** command Orca provides. Request a fresh fingerprint if the
+  build changes.
+- If `needsReconsent` is true or the plugin is disabled, use
+  `orca plugin enable local.kaneo --json` and review any approval prompt.
+  Run `orca plugin list --json` again to verify the version and enabled state.
 
-To pause the plugin, run `orca plugin disable local.kaneo --json`.
-If the list shows a different plugin key, use it in place of `local.kaneo`.
+If the installed candidate fails to start or breaks your workflow, pause
+it with `orca plugin disable local.kaneo --json`. Restore the saved folder
+at the same path, repeat the update and enable steps, and verify the old
+version. Keep plugin storage intact. The original 0.3.0 worktree records
+remain available, but 0.3.0 cannot show new views or worktree links saved
+only by the candidate. After upgrading again, refresh each source board
+to [import older links](#manage-worktree-links).
 
 ## Connect to Kaneo
 
@@ -201,7 +216,9 @@ immediately. A manual project selection lasts until the workspace changes.
 Use **Закрепить проект** to keep a board open across workspace changes
 and restarts. Select **Открепить проект** to resume the switching policy,
 including when the pinned project becomes unavailable. Unpin the board
-before following a task link to another project. Workspace changes
+before following a relation to another project from the board. The
+[worktree commands](#open-tasks-from-a-worktree) can open a card over the
+pinned board without switching it. Workspace changes
 leave open settings and action forms in place. Switching projects never
 sends a message, starts an agent or creates a worktree.
 
@@ -270,7 +287,8 @@ three. In **Настройки → Привязки проектов**, set **О
 could not verify the tree. Unavailable entries stay in the list.
 
 One worktree can serve several tasks, even across projects. Use the star
-on a task card to make it primary. To remove a link, click the cross and
+beside the worktree to make the current task primary. The star in the
+card header controls favorites. To remove a link, click the cross and
 choose **Подтвердить отвязку**. If one task remains, it becomes primary.
 If several would remain after removing the primary, choose **Новая
 основная задача** first. Cancelling leaves all links intact. Unlinking
@@ -306,10 +324,21 @@ saved links. Each task is checked again when opened.
 Use **Вернуться к доске** to return to the same selection, filters and open
 form. When the same task already has an open form, **Вернуться к открытой
 форме** takes you back to it. Navigation alone never sends a message or
-creates a worktree.
-Commands use the local plugin key `local.kaneo`. If no panel confirms the
-request, open Kaneo manually and check the active worktree. The plugin
-does not replay the request. Neither command sets a default shortcut.
+creates a worktree. Neither command sets a default shortcut.
+
+### If navigation fails
+
+If the status item cannot update, use **Связанные задачи**. The worker
+opens `local.kaneo` in an Orca Desktop workspace and waits for one panel
+to confirm the request. If the key differs, the CLI is unavailable or
+the panel does not respond, open Kaneo manually in Orca. Verify the active
+tree and project, then find the task by key on its board. The plugin does
+not replay the request after a restart.
+
+If Kaneo is offline or access changes, a warning can replace the verified
+key. A warning does not mean there are no links. Restore access and invoke
+**Связанные задачи** again. If the tree or links changed during selection,
+check the new list before confirming anything.
 
 ## Recover an unconfirmed action
 
@@ -375,11 +404,19 @@ pnpm test
 pnpm check
 ```
 
-To load the source folder in development mode, run
-`orca plugin dev load ./plugin --json`. To package a build, run
-`python3 scripts/package.py`. The script writes a ZIP containing
-`plugin/` and a separate SHA-256 checksum to `dist/`. The archive contains
-the worker, manifest, panel and licenses.
+To package a build, run `python3 scripts/package.py`. The script writes
+a ZIP containing `plugin/` and a separate SHA-256 checksum to `dist/`.
+The archive contains the worker, manifest, panel and licenses.
+
+### Development mode
+
+In a disposable profile, `orca plugin dev load ./plugin --json` loads
+the source folder and watches for edits. Review the approval request.
+An approved development folder can run subsequent edits and overrides
+an installed copy with the same key. Check the `isDev` flag in
+`orca plugin list --json`. Use `orca plugin dev unload ./plugin --json`
+from the same directory to remove the override. Recheck the installed
+version and its approval before testing it separately.
 
 ### Test coverage and limits
 
@@ -392,8 +429,11 @@ expire after 60 seconds. The panel reports an error if a limit is exceeded.
 
 [CI](.github/workflows/check.yml) runs portable Node.js tests on macOS and
 Linux. Linux also covers the build, licenses, browser scenarios and packaging.
-Worker-initiated panel opening is simulated. Desktop checks for this flow
-are pending for both development and installed plugins.
+The navigation changes were checked with the Orca 1.4.282 and 1.4.323
+CLIs and automated tests. Worker-initiated panel opening is simulated.
+Desktop acceptance of the 0.4.0 candidate is pending in both installed
+and development modes. Upgrade, restart and rollback also await testing.
+
 The 0.3.0 desktop checks ran on macOS with Orca 1.4.323. The Linux
 container checks cover the build and tests. Desktop installation, chat
 delivery and worktree creation on Linux still need verification.
@@ -401,6 +441,42 @@ delivery and worktree creation on Linux still need verification.
 The 0.3.0 worker was tested against Kaneo 2.50.0, 2.52.0 and 2.53.0 with
 read-only keys. Checks covered the board, backlog, task details, relations
 and comments. The Kaneo version in `vendor/` identifies the UI source.
+
+### Manual acceptance
+
+For a separately approved walkthrough, use a disposable Orca profile on
+macOS. Link test projects A and B to separate local Git repositories.
+Prepare a B worktree with one saved 0.3.0 link, two more B tasks and two
+existing B worktrees without links.
+Record the commit, ZIP SHA-256, OS, Orca and Kaneo versions, plugin key,
+mode and result per step. Do not send messages or create worktrees.
+
+1. [Upgrade](#upgrade-and-rollback) the installed 0.3.0 copy. Check
+   approval and version, restart Orca and load B. Refresh the board and
+   verify the imported link appears exactly once.
+2. With A open and **Спрашивать** enabled, switch to B's tree and choose
+   **Остаться**. Switch away and back, then choose **Переключиться**.
+   The board should change to B only on the second attempt.
+3. Save a default view with a status, a quick filter and search text.
+   Restart. Verify the filters return with empty search. Reselect the
+   active view to reset it, then select it again to restore the text.
+4. Reset the view and link the two other tasks to B's tree. Verify the
+   primary key and `+2`. Start unlinking the primary and cancel. Check
+   that all links remain. Repeat, choose a replacement and confirm.
+   Expect the new key and `+1`.
+5. Pin A and leave an unsent instruction in a form. With B's tree active,
+   open **Связанные задачи** and a B card. **Вернуться к доске** should
+   restore A, its filters, selection, scroll position, focus and form.
+6. With the panel closed, invoke **Открыть основную задачу**. Expect one
+   matching card. On an unlinked tree, click the plus, select a task and
+   press Escape. Select it again and confirm. Verify one link. Repeat this
+   step in [development mode](#development-mode) with the other unlinked
+   tree. Record any [manual fallback](#if-navigation-fails) separately.
+   Unload the development folder and verify that the installed copy is active.
+7. With Kaneo offline, invoke the command and check that the old key is
+   no longer shown as verified. Restore access and retry. Finally test
+   [rollback](#upgrade-and-rollback) and verify the previous version and
+   its original link after restart.
 
 ### Update Kaneo components
 

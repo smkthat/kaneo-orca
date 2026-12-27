@@ -2,9 +2,9 @@
 title: "Kaneo for Orca changelog"
 description: "User-visible changes to the Kaneo plugin for Orca."
 status: active
-version: "1.7.0"
+version: "1.8.0"
 date: "2026-12-27"
-reason: "Describe navigation from an active local worktree."
+reason: "Clarify the 0.4.0 candidate status, upgrade approval and navigation fallback."
 tags: [orca, kaneo, reference]
 ---
 
@@ -25,11 +25,17 @@ authors. Link the release heading to a tag comparison when tags exist.
 
 ## Unreleased
 
+The 0.4.0 candidate requires [renewed approval](README.md#upgrade-and-rollback)
+when upgrading from 0.3.0. Keep the previous folder for rollback.
+[Desktop acceptance](README.md#manual-acceptance) is pending for both
+the installed plugin and development mode.
+
 ### Features
 
 - [Open tasks from a worktree](README.md#open-tasks-from-a-worktree)
   using the status item or commands. Choose a primary task or confirm
   a link from search, then return to the original board and open form.
+  If the panel does not confirm the command, [open it manually](README.md#if-navigation-fails).
 - [Filter and sort the board](README.md#filters-and-saved-views), save views
   and choose a default for each project. Quickly find favorites, recent
   tasks or tasks linked to the active local worktree.
@@ -40,8 +46,7 @@ authors. Link the release heading to a tag comparison when tags exist.
 - [Follow a verified local Git worktree](README.md#switch-projects-with-orca)
   or pin the current Kaneo project. Choose when to switch for your account
   or for one project. Confirm suggested links before using them in chat
-  and worktree forms. Branch patterns are optional. After updating,
-  [approve the new workspace permission](README.md#install-or-update).
+  and worktree forms. Branch patterns are optional.
 - Preview the task key, link, optional quote and instruction before sending.
   Drafts survive switching between task cards.
 - See worktrees created from a task and check whether they are still available.
