@@ -223,7 +223,9 @@ Before creation the plugin reserves a local recovery record. If it cannot
 save that record, creation does not start. If Orca confirms creation but
 the link fails to save, check the existing worktree in Orca and link it
 manually when storage is available. The warning survives a restart.
-Creating the worktree again could duplicate the action.
+If the ID could not be recorded, use **Я проверил связь** after verifying
+the outcome and linking any existing tree. This dismisses the warning
+without repeating creation.
 
 ## Manage worktree links
 

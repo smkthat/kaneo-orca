@@ -751,6 +751,15 @@ async function checkTreeLinks(browser, width) {
   await section.getByText("Нет связанных деревьев.").waitFor();
   assert.deepEqual((await writes()).slice(6).map(({ name, input }) =>
     [name, input.edgeId, input.replacement]), [["unlinkTaskTree", "edge-0", undefined]]);
+  await page.evaluate(() => {
+    window.fixture.pendingCheckId = "pending";
+    window.fixture.changeLinks([], "Проверьте создание.");
+  });
+  const checked = button(section, "Я проверил связь");
+  await checked.waitFor();
+  assert.equal(await section.getByText("Нет связанных деревьев.").count(), 0);
+  await checked.click();
+  await section.getByText("Нет связанных деревьев.").waitFor();
   assert.deepEqual(await page.evaluate(() => [
     window.fixture.trees, window.fixture.sent, window.fixture.manual, window.fixture.unexpected,
   ]), [[], [], [], []]);

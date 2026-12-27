@@ -34,25 +34,30 @@ export function creationJournal(storage: Storage) {
     }
   }
 
-  /** A verified manual confirmation can resolve one matching outstanding receipt. */
-  async function matching(account: string, task?: TaskSelection, tree?: TreeRef, recovery = false) {
+  /** Unknown IDs make reads incomplete but never match an ordinary manual link. */
+  async function matching(account: string, task?: TaskSelection, tree?: TreeRef, exact = false) {
     const keys = (await storage.keys()).filter(key => key.startsWith(prefix(account)))
-    let fallback = ''
     for (const key of keys) {
-      if (recovery && active.has(key)) continue
+      if (exact && active.has(key)) continue
       const value = await storage.get(key)
       if (!value || typeof value !== 'object' || Array.isArray(value)) continue
       if (task && value.task !== taskId(task)) continue
       if (tree && value.target !== targetId(tree)) continue
-      if (tree && value.tree === unknown) fallback = key
-      else if (!tree || value.tree === tree.id) return key
+      if (tree && value.tree !== tree.id && (exact || value.tree !== unknown)) continue
+      return { key, checkId: !active.has(key) && value.tree === unknown ? revision(key) : undefined }
     }
-    return fallback
   }
 
   async function recover(account: string, task: TaskSelection, tree: TreeRef) {
-    const key = await matching(account, task, tree, true)
-    if (key) await storage.delete(key)
+    const receipt = await matching(account, task, tree, true)
+    if (receipt) await storage.delete(receipt.key)
   }
-  return { begin, matching, recover }
+
+  /** Only a separate, explicit acknowledgement can dismiss an unknown creation result. */
+  async function confirm(account: string, task: TaskSelection, checkId: string) {
+    const receipt = await matching(account, task)
+    if (!receipt?.checkId || checkId !== receipt.checkId) throw new Error('Проверка устарела. Обновите список.')
+    await storage.delete(receipt.key)
+  }
+  return { begin, matching, recover, confirm }
 }

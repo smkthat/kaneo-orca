@@ -1,6 +1,6 @@
 /** Reconcile per-task 0.3.0 records with one account-wide index keyed by exact tree identity. */
 import { revision } from './workflow-preferences.ts'
-import type { TreeGroup, TreeIndex } from './tree-store.ts'
+import { currentIndex, rootKey, type TreeGroup, type TreeIndex } from './tree-store.ts'
 export { loadIndex, saveIndex } from './tree-store.ts'
 import { displayBranch } from './git-ref.ts'
 import type { Storage } from './tree-store.ts'
@@ -92,7 +92,9 @@ function insert(data: TreeIndex, task: TaskSelection, tree: TreeRef | null, envi
   const pending = pendingKey(source)
   const key = tree ? groupKey(tree) : pending
   if (tree && (legacy || (origin === 'manual' && data.groups[pending]))) {
-    data.origins[source] = key
+    // A changed legacy branch invalidates prior coverage, but can never identify a host.
+    const original = legacy ? branch : data.groups[pending].branch
+    data.origins[revision(source, original)] = key
     delete data.groups[pending]
     if (legacy && data.removed[edgeKey(key, task)]) return
   }
@@ -170,15 +172,15 @@ export function findLinks(data: TreeIndex, task: TaskSelection): TreeLink[] {
 }
 
 /** A 0.3.0 write after rollback can change an existing key without adding a new one. */
-export async function legacyCovered(storage: Storage, data: TreeIndex, source?: string) {
+export async function legacyCovered(storage: Storage, account: string, data: TreeIndex, source?: string) {
   const keys = await storage.keys()
   if (!source && Object.values(data.groups).some(group => !group.tree)) return false
   const unknown = new Set(keys.filter(key => key.startsWith('trees-') && !Object.hasOwn(data.sources, key)))
   if (!source && unknown.size) {
     for (const root of keys.filter(key => /^links-v1-[a-f0-9]{64}$/.test(key))) {
+      if (root === rootKey(account)) continue
       const owner = await storage.get(root)
-      if (!owner || typeof owner !== 'object' || Array.isArray(owner) ||
-          owner.generation === data.generation || !Array.isArray(owner.sources)) continue
+      if (!owner || typeof owner !== 'object' || Array.isArray(owner) || !Array.isArray(owner.sources)) continue
       for (const key of owner.sources) if (typeof key === 'string') unknown.delete(key)
     }
     if (unknown.size) return false
@@ -189,7 +191,7 @@ export async function legacyCovered(storage: Storage, data: TreeIndex, source?: 
     const { records, valid } = await savedTrees(storage, key)
     if (!valid || revision(records) !== data.sources[key]) return false
   }
-  return true
+  return currentIndex(storage, account, data)
 }
 
 /** Intersect hashed keys with the full board. No task or repository lookup per legacy row. */
@@ -230,7 +232,7 @@ export async function migrateBoard(storage: Storage, account: string, projectId:
     }
     let resolved = valid
     for (const [source, { environment, id, branch }] of entries) {
-      if (data.removed[source] || data.origins[source]) continue
+      if (data.removed[source] || data.origins[revision(source, branch)]) continue
       if (!inventories.has(environment)) inventories.set(environment, read(environment).catch(() => null))
       const catalog = await inventories.get(environment)
       signal?.throwIfAborted()
@@ -238,7 +240,14 @@ export async function migrateBoard(storage: Storage, account: string, projectId:
       const tree = !catalog?.truncated && matches?.length === 1 ? treeIdentity(environment, matches[0]) : null
       if (!tree) {
         resolved = false
-        if (data.groups[pendingKey(source)]) continue
+        const item = data.groups[pendingKey(source)]
+        if (item) {
+          if (item.branch !== branch) {
+            item.branch = branch
+            changed = true
+          }
+          continue
+        }
       }
       changed = true
       insert(data, target, tree, environment, id, branch, 'legacy')

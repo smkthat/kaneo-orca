@@ -11,7 +11,7 @@ import {
   attach, availability, detach, findLinks, labelTask, legacyCovered, loadIndex, migrateBoard,
   promote, reverseLinks, sameTree, saveIndex, treeKey, type Inventory,
 } from './tree-links.ts'
-import type { TreeIndex } from './tree-store.ts'
+import { currentIndex, type TreeIndex } from './tree-store.ts'
 import { preferences, revision } from './workflow-preferences.ts'
 import { identifyLocal } from './workspace-context.ts'
 
@@ -134,7 +134,7 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     const source = treeKey(scope, task.projectId, task.taskId)
     const pending = await journal.matching(scope, task)
     let complete = !pending && !failedImports.has(scope + ':' + task.projectId) &&
-      await legacyCovered(storage, data, source)
+      await legacyCovered(storage, scope, data, source)
     await Promise.all(trees.map(async edge => {
       if (!edge.tree) complete = false
       else {
@@ -148,9 +148,14 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     }))
     const { treeLayout } = await preferences(storage, scope, config.connectionId)
     signal.throwIfAborted()
-    const warning = pending ? 'Проверьте созданное дерево в Orca и привяжите его вручную. Не создавайте его повторно.' : incomplete
+    if (complete) complete = await currentIndex(storage, scope, data)
+    signal.throwIfAborted()
+    const warning = pending?.checkId
+      ? 'Orca не сохранила ID дерева. Проверьте результат создания в Orca и привяжите найденное дерево перед подтверждением.'
+      : pending ? 'Проверьте созданное дерево в Orca и привяжите его вручную. Не создавайте его повторно.' : incomplete
     return services.pages(pageScope(config, task), {
       trees, complete, layout: treeLayout, revision: stamp(config, data), ...(!complete && { warning }),
+      ...(pending?.checkId && { pendingCheckId: pending.checkId }),
     })
   }
 
@@ -186,15 +191,32 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     const result = reverseLinks(data, tree)
     const scope = account(config)
     let complete = !(await journal.matching(scope, undefined, tree)) && ![...failedImports].some(key => key.startsWith(scope + ':')) &&
-      await legacyCovered(storage, data)
+      await legacyCovered(storage, scope, data)
     const catalog = await projects(config, false, () => { complete = false }, signal)
     const visible = new Set(catalog.map(p => p.id))
     const tasks = result.tasks.filter(t => visible.has(t.projectId))
     if (tasks.length !== result.tasks.length) complete = false
     const primary = result.primary && visible.has(result.primary.projectId) ? result.primary : null
+    if (complete) complete = await currentIndex(storage, scope, data)
     signal.throwIfAborted()
     return { tasks, primary, connectionId: config.connectionId, revision: stamp(config, data), complete,
       ...(!complete && { warning: incomplete }) }
+  })
+
+  orca.panels.handle('confirmTreeCheck', async (input, request) => {
+    const signal = services.signal(request.signal)
+    const config = await connection()
+    const { project, visible } = await access(config, input, signal)
+    await getTaskSummary(config, project.id, input.taskId, signal)
+    const data = await serialize(async () => {
+      const current = await loadIndex(storage, account(config))
+      signal.throwIfAborted()
+      if (input.revision !== stamp(config, current)) throw new Error(stale)
+      await journal.confirm(account(config), input, input.checkId)
+      return current
+    })
+    notify()
+    return readWork(config, input, data, visible, signal)
   })
 
   type Edit = TaskSelection & { revision: string }

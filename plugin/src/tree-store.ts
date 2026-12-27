@@ -31,7 +31,7 @@ const partSize = 192 * 1024
 const maxParts = 27
 const maxInflated = 24 * 1024 * 1024
 const corrupt = 'Не удалось прочитать локальные связи. Сохранённые данные оставлены без изменений.'
-const rootKey = (account: string) => 'links-v1-' + account
+export const rootKey = (account: string) => 'links-v1-' + account
 const partKey = (account: string, generation: string, i: number) => rootKey(account) + '-part-' + generation + '-' + i
 
 /** Only a published manifest can make a revision visible. Reject missing or damaged parts. */
@@ -68,12 +68,17 @@ async function collect(storage: Storage, account: string, keep: string) {
   }
 }
 
+/** Reject both a superseded snapshot and a malformed live pointer. */
+export async function currentIndex(storage: Storage, account: string, data: TreeIndex) {
+  const pointer = await storage.get(rootKey(account))
+  return pointer === null ? data.generation === '' : typeof pointer === 'object' &&
+    !Array.isArray(pointer) && pointer.generation === data.generation
+}
+
 /** Stage bounded immutable parts and replace the single pointer last. Requires serialized access. */
 export async function saveIndex(storage: Storage, account: string, data: TreeIndex, signal?: AbortSignal) {
   const root = rootKey(account)
-  const current = await storage.get(root)
-  if (current === null ? data.generation !== '' : typeof current !== 'object' ||
-      Array.isArray(current) || current.generation !== data.generation) {
+  if (!await currentIndex(storage, account, data)) {
     throw new Error('Связи изменились. Обновите список.')
   }
   signal?.throwIfAborted()

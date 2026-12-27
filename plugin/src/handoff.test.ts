@@ -476,7 +476,15 @@ test('a failed index write after creation survives restart until manual recovery
     assert.equal((await worker.request('linkedWork', { ...selection, taskId: 'other' })).complete, true)
     const ref = (await worker.request('treeChoices', selection)).choices[0].tree
     assert.equal((await worker.request('linkedTasks', { tree: ref })).complete, false)
-    await worker.request('linkExistingTree', { ...selection, tree: ref, revision: snapshot.revision })
+    const linked = await worker.request('linkExistingTree', { ...selection, tree: ref, revision: snapshot.revision })
+    assert.equal(linked.complete, false)
+    assert.ok(linked.pendingCheckId)
+    await assert.rejects(worker.request('confirmTreeCheck', {
+      ...selection, revision: linked.revision, checkId: 'other',
+    }))
+    await worker.request('confirmTreeCheck', {
+      ...selection, revision: linked.revision, checkId: linked.pendingCheckId,
+    })
     assert.equal((await worker.request('linkedWork', selection)).complete, true)
     assert.equal((await worker.request('linkedTasks', { tree: ref })).complete, true)
     assert.equal(created.length, 0)

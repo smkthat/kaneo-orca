@@ -52,6 +52,7 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
       revision: String(treeRevision),
       complete: !fixture.treeWarning,
       warning: fixture.treeWarning,
+      pendingCheckId: fixture.pendingCheckId,
       layout: preferences.treeLayout,
     });
   }
@@ -195,6 +196,11 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
             first.replacements = first.replacements.slice(0, 1);
             return { ...page, trees: [first], cursor: "tail" };
           }
+          case "confirmTreeCheck":
+            if (input.checkId !== fixture.pendingCheckId || input.revision !== String(treeRevision)) throw new Error("Conflict");
+            fixture.pendingCheckId = undefined;
+            fixture.treeWarning = "";
+            return linkedWork(input);
           case "treeChoices":
             return structuredClone({ choices: fixture.choices });
           case "linkExistingTree":

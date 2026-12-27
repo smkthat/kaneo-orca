@@ -291,6 +291,7 @@ function TreePanel({ projectId, taskId, creating, onEditing }: TreeProps) {
 
   const disabled = creating || saving || reading || !!readError;
   const selection = { projectId, taskId, revision: work?.revision ?? "" };
+  const checkId = work?.pendingCheckId;
   const trees = work?.trees ?? [];
   const view = layout ?? work?.layout;
   const chips = view === "chips";
@@ -322,6 +323,17 @@ function TreePanel({ projectId, taskId, creating, onEditing }: TreeProps) {
       ) : null}
       {work && (work.warning || !work.complete) && (
         <Status>{work.warning || "Список связей может быть неполным."}</Status>
+      )}
+      {checkId && (
+        <Button
+          size="xs"
+          variant="outline"
+          className={smallButton}
+          disabled={disabled || !!editor}
+          onClick={() => save(() => request("confirmTreeCheck", { ...selection, checkId }))}
+        >
+          Я проверил связь
+        </Button>
       )}
       {work?.complete && !trees.length && !readError && !creating && !reading && (
         <p className="px-2 py-1 text-xs text-muted-foreground">Нет связанных деревьев.</p>
