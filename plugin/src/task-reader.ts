@@ -46,7 +46,7 @@ export function createTaskReader() {
   }
 
   /** Assemble all API pages before publishing a single set of display hints. */
-  async function list(ctx: Context, project: Project, signal: AbortSignal): Promise<Board> {
+  async function list(ctx: Context, project: Project, signal: AbortSignal, claim = () => true): Promise<Board> {
     const active = readSignal(signal)
     const board = await listBoard(ctx, project.id, active)
     active.throwIfAborted()
@@ -60,7 +60,7 @@ export function createTaskReader() {
       if (assigneeImage) images.set(imageKey(task), assigneeImage)
       return { ...row(task, project, ctx.userId), ...(assigneeImage ? { assigneeImage } : {}) }
     })
-    hints.set(scope(ctx, project), { names, images })
+    if (claim()) hints.set(scope(ctx, project), { names, images })
     return { tasks, columns: board.columns, includeSubtasks: board.includeSubtasks }
   }
 

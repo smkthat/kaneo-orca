@@ -94,7 +94,8 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
   }
   const snapshot = (config: C) => serialize(() => loadIndex(storage, account(config)))
 
-  async function importBoard(config: C, projectId: string, tasks: { id: string; key: string }[], signal: AbortSignal) {
+  async function importBoard(config: C, projectId: string, tasks: { id: string; key: string }[],
+    signal: AbortSignal, current: () => boolean) {
     const scope = account(config)
     const key = scope + ':' + projectId
     try {
@@ -102,16 +103,19 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
       const read = inventoryReader(cli)
       const attempt = async () => {
         const data = await snapshot(config)
+        if (!current()) return false
         const result = await migrateBoard(storage, scope, projectId, tasks, data, read, signal)
         signal.throwIfAborted()
         return serialize(async () => {
           if (!await currentIndex(storage, scope, data)) return null
+          if (!current()) return false
           if (result.changed) await saveIndex(storage, scope, data, signal)
           return { ...result, stamp: boardStamp(config, data) }
         })
       }
       const result = await attempt() ?? await attempt()
       signal.throwIfAborted()
+      if (result === false) return
       if (!result) throw new Error(stale)
       const wasIncomplete = failedImports.has(key)
       if (result.complete) {
@@ -121,7 +125,7 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
       if (result.changed || result.complete === wasIncomplete) notify()
     } catch {
       signal.throwIfAborted()
-      if (!failedImports.has(key)) {
+      if (current() && !failedImports.has(key)) {
         failedImports.add(key)
         notify()
       }

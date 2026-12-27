@@ -61,6 +61,8 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli,
   let catalog: { connection: string; projects: Project[]; warning?: string } | null = null
   const boardPages = createBoardPages()
   const taskReader = createTaskReader()
+  let boardOrder = 0
+  const completedBoards = new Map<string, number>()
   let sequence = Promise.resolve()
   function change<T>(fn: () => Promise<T>): Promise<T> {
     const next = sequence.then(fn)
@@ -301,6 +303,7 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli,
     await orca.secrets.set(secretName, JSON.stringify(next))
     catalog = null
     boardPages.clear()
+    completedBoards.clear()
     taskReader.clear()
     active?.stop()
     changed()
@@ -311,6 +314,7 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli,
     await orca.secrets.delete(secretName)
     catalog = null
     boardPages.clear()
+    completedBoards.clear()
     taskReader.clear()
     active?.stop()
     changed()
@@ -340,17 +344,27 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli,
     return publicState(next)
   }))
   orca.panels.handle('tasks', async (input, request) => {
+    const order = ++boardOrder
     const { config, project, signal } = await readProject(input?.projectId, request.signal)
     signal.throwIfAborted()
     const pageScope = JSON.stringify([scope(config), project.id])
     if (input.cursor !== undefined) return boardPages.tasks(pageScope, requiredText(input.cursor, 'Курсор'))
-    const board = await taskReader.list(config, project, signal).catch(error => {
-      if (!signal.aborted) active?.unavailable(project.id)
+    // Both panels receive their own snapshot. Only the newest completed read can update shared state.
+    const current = () => order >= (completedBoards.get(pageScope) ?? 0)
+    const claim = () => {
+      if (!current()) return false
+      completedBoards.set(pageScope, order)
+      return true
+    }
+    const board = await taskReader.list(config, project, signal, claim).catch(error => {
+      if (!signal.aborted && claim()) active?.unavailable(project.id)
       throw error
     })
     signal.throwIfAborted()
-    active?.checkBoard(project.id, board.tasks)
-    await treeWorkflow.importBoard(config, project.id, board.tasks, signal)
+    if (current()) {
+      active?.checkBoard(project.id, board.tasks)
+      await treeWorkflow.importBoard(config, project.id, board.tasks, signal, current)
+    }
     signal.throwIfAborted()
     return boardPages.tasks(pageScope, board)
   })

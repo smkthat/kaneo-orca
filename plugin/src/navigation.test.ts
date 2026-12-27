@@ -29,7 +29,12 @@ async function setup({ storage = {}, mapped = true, collision = false, hold = fa
   const state = {
     opens: 0, denied: 0, deniedTask: 't7', number: 7, branch: tree.branch, requests: [] as string[],
     hold, lostProject: false, duplicate: false, secondProject: false, release: undefined as (() => void) | undefined,
-    focus: collision ? 'identity:key' : 'a',
+    focus: collision ? 'identity:key' : 'a', secondary: 8, delay: '',
+  }
+  async function pause(phase: string) {
+    if (state.delay !== phase) return
+    state.delay = ''
+    await new Promise<void>(resolve => { state.release = resolve })
   }
   const host = mockHost({ storage, secrets: {
     'connection-v1': JSON.stringify(config), ['project-links-' + account]: mapped ? links : '[]',
@@ -48,11 +53,15 @@ async function setup({ storage = {}, mapped = true, collision = false, hold = fa
     if (path === '/api/project') return Response.json(state.lostProject ? []
       : state.duplicate ? [{ ...project, slug: 'OTHER' }, project]
       : state.secondProject ? [project, { ...project, id: 'q', slug: 'HIDDEN' }] : [project])
-    if (path === '/api/task/tasks/p') return Response.json({
-      data: { id: 'p', columns: [], archivedTasks: [], plannedTasks: [
-        { id: 't8', projectId: 'p', title: 'Review', status: 'planned', number: 8, priority: 'high' },
-      ] }, pagination: { page: 1, totalPages: 1 },
-    })
+    if (path === '/api/task/tasks/p') {
+      const number = state.secondary
+      await pause('board')
+      return Response.json({
+        data: { id: 'p', columns: [], archivedTasks: [], plannedTasks: [
+          { id: 't8', projectId: 'p', title: 'Review', status: 'planned', number, priority: 'high' },
+        ] }, pagination: { page: 1, totalPages: 1 },
+      })
+    }
     if (path.startsWith('/api/task/t')) {
       if (state.denied && path.endsWith(state.deniedTask)) return new Response(null, { status: state.denied })
       if (state.hold) {
@@ -60,7 +69,7 @@ async function setup({ storage = {}, mapped = true, collision = false, hold = fa
         await new Promise<void>(resolve => { state.release = resolve })
       }
       return Response.json({ id: path.slice(-2), projectId: path.endsWith('t9') ? 'q' : 'p',
-        number: path.endsWith('t7') ? state.number : Number(path.slice(-1)),
+        number: path.endsWith('t7') ? state.number : path.endsWith('t8') ? state.secondary : Number(path.slice(-1)),
         status: 'todo', priority: 'high', title: 'Review' })
     }
     throw new Error('Unexpected request')
@@ -72,7 +81,10 @@ async function setup({ storage = {}, mapped = true, collision = false, hold = fa
       ...(collision ? [{ ...tree, identity: { key: 'other' }, hostId: 'remote', branch: 'feat/APP-42' }] : []),
       { ...tree, identity: { key: 'key' }, branch: state.branch },
     ], projects: [group] }),
-    listKnownWorktrees: async () => ({ truncated: false, trees: [tree] }),
+    listKnownWorktrees: async () => {
+      await pause('inventory')
+      return { truncated: false, trees: [tree, { ...tree, id: 'legacy' }] }
+    },
     supportsChatSend: async () => true,
     listChatGroups: async () => [],
     listWorktreeOptions: async () => ({ targets: [], parents: [], agents: [] }),
@@ -308,6 +320,35 @@ async function pair(app: Awaited<ReturnType<typeof setup>>) {
   const list = await app.command()
   await until(() => app.last()?.text === 'APP-7 +1')
   return { focus, connectionId, revision: list.revision }
+}
+
+for (const phase of ['board', 'inventory']) {
+  test('a late ' + phase + ' cannot undo a newer board key in another panel', async () => {
+    const first = await setup()
+    let storage: Record<string, JsonValue>
+    try {
+      await pair(first)
+      storage = first.host.data().storage as Record<string, JsonValue>
+    } finally { await first.close() }
+    storage[treeKey(account, 'p', 't8')] = [{ id: 'legacy', environment: 'local', branch: 'old' }]
+    const app = await setup({ storage })
+    try {
+      const key = async () => (await app.command()).entries.find(row => row.taskId === 't8')?.key
+      assert.equal(await key(), 'APP-8')
+      app.state.delay = phase
+      const older = app.worker.request('tasks', { projectId: 'p' })
+      await until(() => !!app.state.release)
+      app.state.secondary = 18
+      await app.worker.request('tasks', { projectId: 'p' })
+      assert.equal(await key(), 'APP-18')
+      app.state.release?.()
+      await older
+      assert.equal(await key(), 'APP-18')
+    } finally {
+      app.state.release?.()
+      await app.close()
+    }
+  })
 }
 
 test('a missing primary clears the status and still permits promotion of an accessible sibling', async () => {

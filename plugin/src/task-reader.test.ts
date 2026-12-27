@@ -57,6 +57,18 @@ test('reads a board without panel cursors', async () => {
   })
 })
 
+test('returns a superseded board to its reader without replacing shared status hints', async () => {
+  const reader = createTaskReader()
+  let name = 'Current'
+  await withApi(async () => Response.json(page('p', name)), async () => {
+    await reader.list(ctx, project, signal)
+    name = 'Earlier'
+    const stale = await reader.list(ctx, project, signal, () => false)
+    assert.equal(stale.columns[0].name, 'Earlier')
+    assert.equal(reader.statusNames(ctx, project).get('qa'), 'Current')
+  })
+})
+
 test('isolates status and avatar hints by connection, project and current assignee', async () => {
   const reader = createTaskReader()
   const other = { ...project, id: 'q' }
