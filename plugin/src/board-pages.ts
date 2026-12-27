@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { PluginRequestOutput } from 'orca'
-import type { LinkedWork, TreeLink } from './protocol.ts'
+import type { LinkedWork, NavigationTarget, TreeLink } from './protocol.ts'
 
 type Board = PluginRequestOutput<'tasks'>
 type Relations = PluginRequestOutput<'taskRelations'>
@@ -81,6 +81,14 @@ export function createBoardPages() {
     add(source.relations, page => page.relations)
     return pages
   })
+  const navigation = reader<NavigationTarget>(source => {
+    const empty = () => ({ ...source, entries: [] })
+    const budget = rowsBudget - Buffer.byteLength(JSON.stringify(empty())) - 1024
+    if (budget <= 0) throw new Error('Слишком большой ответ для панели Orca.')
+    const { pages, add } = partition<NavigationTarget>(empty, budget)
+    add(source.mode === 'card' ? source.entries.filter(row => row.primary) : source.entries, page => page.entries)
+    return pages
+  })
   const work = reader<LinkedWork>(source => {
     const budget = rowsBudget - 4096
     const { pages, add } = partition<LinkedWork>(() => ({ ...source, trees: [] }), budget)
@@ -96,12 +104,14 @@ export function createBoardPages() {
     return pages
   })
   return {
+    navigation: navigation.read,
     linkedWork: work.read,
     tasks: tasks.read,
     taskRelations: relations.read,
     clear() {
       tasks.clear()
       relations.clear()
+      navigation.clear()
       work.clear()
     },
   }

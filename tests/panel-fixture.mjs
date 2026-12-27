@@ -165,9 +165,23 @@ export function installOrca({ partial = false, rows, delayViews = false, boardTr
           case "navigationReady": {
             const offer = fixture.offer;
             fixture.offer = null;
+            if (offer?.target.mode === "list") {
+              const first = structuredClone(offer);
+              fixture.nextNavigation = { ...first.target, entries: first.target.entries.splice(1) };
+              first.target.cursor = "more";
+              return first;
+            }
             return structuredClone(offer ?? null);
           }
+          case "navigationPage": {
+            const next = fixture.nextNavigation;
+            if (input.cursor !== "more" || !next || input.connectionId !== next.connectionId ||
+                input.focus !== next.focus || input.revision !== next.revision) throw new Error("Invalid cursor");
+            fixture.nextNavigation = undefined;
+            return next;
+          }
           case "navigationAccept":
+            if (fixture.nextNavigation) throw new Error("Incomplete navigation");
             fixture.navigations.push(input.id);
             return { accepted: fixture.allow && input.id === fixture.navigation.id };
           case "navigationRefresh": {
@@ -323,6 +337,11 @@ export function installOrca({ partial = false, rows, delayViews = false, boardTr
               if (name === "unlinkTaskTree") {
                 edges.splice(index, 1);
               } else {
+                if (fixture.navigation) {
+                  const { target } = fixture.navigation;
+                  target.revision += "1";
+                  for (const row of target.entries) row.primary = row.projectId === input.projectId && row.taskId === input.taskId;
+                }
                 edges[index].edge.primary = true;
                 edges[index].edge.unresolved = false;
               }

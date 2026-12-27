@@ -63,3 +63,18 @@ test("a changed focus, connection or index blocks delivery before claim and ackn
     }
   }
 });
+
+test("cancelling the receiving panel request invalidates an in-flight claim or acknowledgement", async () => {
+  for (const step of ["ready", "accept"]) {
+    const { delivery, start } = setup();
+    const { result } = await start();
+    const receiver = new AbortController();
+    const claimed = step === "accept" ? await delivery.ready("one", "a") : null;
+    const pending = claimed ? delivery.accept("one", "a", claimed.id, receiver.signal)
+      : delivery.ready("one", "a", receiver.signal);
+    receiver.abort();
+    assert.equal(await pending, claimed ? false : null);
+    assert.equal(await result, false);
+    assert.equal(await delivery.ready("two", "a"), null);
+  }
+});

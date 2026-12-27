@@ -1,6 +1,7 @@
 /** The status item uses the account index, never a filtered panel or a complete board. */
 import type { OrcaWorkerApi } from 'orca/worker'
-import { getTaskSummary, type Config, type Project } from './api.ts'
+import { getTaskSummary, KaneoHttpError, type Config, type Project } from './api.ts'
+import type { createBoardPages } from './board-pages.ts'
 import { displayBranch } from './git-ref.ts'
 import { createDelivery } from './navigation-delivery.ts'
 import type { NavigationTarget, NavigationIntent, NavigationGuard, NavigationEntry } from './protocol.ts'
@@ -17,6 +18,7 @@ type Connection = Config & { connectionId: string }
 export type NavigationHost = { open(signal: AbortSignal): Promise<void>; deadline?: number }
 
 export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, services: NavigationHost & {
+  pages: ReturnType<typeof createBoardPages>['navigation']
   connection(): Promise<C | null>
   account(config: C): string
   projects(config: C, refresh: boolean, warn?: (message: string) => void, signal?: AbortSignal): Promise<Project[]>
@@ -28,9 +30,11 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
   let pending: AbortController | undefined
   let version = 0
   let verified: NavigationEntry | undefined
+  let trackedProject = ''
+  let readingStatus = false
 
   async function resolve(intent: NavigationIntent, request: AbortSignal): Promise<NavigationTarget> {
-    const signal = services.signal(request)
+    const signal = workflow.navigationSignal(services.signal(request))
     const config = await services.connection()
     signal.throwIfAborted()
     if (!config) throw new Error('Подключите Kaneo в настройках панели.')
@@ -39,18 +43,31 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
     if (!tree || !snapshot.complete || tree.environment !== 'local' || tree.hostId !== 'local') throw new Error(stale)
     const projectId = match.kind === 'confirmed' ? match.kaneoId : ''
     const { data, links } = await trees.reverse(config, tree, signal)
+    const projects = await services.projects(config, false, undefined, signal)
+    const owners = new Map<string, Project | null>()
+    for (const project of projects) owners.set(project.id, owners.has(project.id) ? null : project)
+    if (links.tasks.some(task => !owners.get(task.projectId))) throw new Error(stale)
     const focus = revision(config.connectionId, tree, focusEpoch, match, snapshot.branch)
     const common = {
       connectionId: config.connectionId, focus, tree, projectId, revision: links.revision,
       branch: displayBranch(snapshot.branch ?? ''), entries: [] as NavigationEntry[],
     }
+    let warning: string | undefined
     const primary = links.primary
+    if (pending?.signal === request) trackedProject = primary?.projectId ?? projectId
     if (links.complete && primary) {
-      const project = (await services.projects(config, false, undefined, signal)).find(row => row.id === primary.projectId)
+      const project = owners.get(primary.projectId)
       if (!project) throw new Error(stale)
-      const task = await getTaskSummary(config, primary.projectId, primary.taskId, signal)
-      if (task.id !== primary.taskId) throw new Error(stale)
-      common.entries.push({ ...primary, primary: true, key: taskKey(task, project), title: task.title })
+      try {
+        const task = await getTaskSummary(config, primary.projectId, primary.taskId, signal)
+        common.entries.push({ ...primary, primary: true, key: taskKey(task, project), title: task.title })
+      } catch (error) {
+        signal.throwIfAborted()
+        // Never expose a denied task. Other saved links can still be checked and promoted explicitly.
+        if (intent !== 'links' || links.tasks.length < 2 || !(error instanceof KaneoHttpError) ||
+            ![403, 404].includes(error.status)) throw error
+        warning = 'Основная задача недоступна. Проверьте остальные связи и выберите другую основную задачу.'
+      }
     }
     if (links.complete) {
       for (const task of links.tasks) {
@@ -62,6 +79,7 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
       throw new Error(stale)
     }
     signal.throwIfAborted()
+    if (warning) return { ...common, mode: 'list', warning }
     if (!common.entries.length) {
       return { ...common, mode: !projectId ? 'setup' : links.complete ? 'search' : 'migrate' }
     }
@@ -88,6 +106,8 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
   function show(key: number, target: NavigationTarget) {
     const primary = target.entries.find(row => row.primary)
     verified = primary
+    trackedProject = primary?.projectId ?? target.projectId
+    readingStatus = false
     if (primary) {
       const extra = target.entries.length - 1
       const suffix = extra ? ' +' + extra : ''
@@ -103,12 +123,15 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
     pending = new AbortController()
     const { signal } = pending
     verified = undefined
+    trackedProject = ''
+    readingStatus = true
     const key = ++version
     publish(key, 'Kaneo', 'blocks', 'Проверяем связи активного дерева…')
     void resolve('links', signal).then(target => {
       if (!signal.aborted) show(key, target)
     }).catch(async () => {
       if (signal.aborted) return
+      readingStatus = false
       const connected = !!(await services.connection().catch(() => null))
       publish(key, 'Kaneo', 'warning', 'Не удалось проверить активное дерево или задачу.', connected)
     })
@@ -122,22 +145,41 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
       return ok ? 'Переход принят панелью Kaneo.' : manual
     })
   }
-  orca.panels.handle('navigationReady', (input, { panel }) =>
-    panel.surface === 'panel' && panel.contributionId === 'kaneo'
-      ? delivery.ready(panel.id, input?.connectionId) : null)
-  orca.panels.handle('navigationAccept', async (input, { panel }) => ({
-    accepted: await delivery.accept(panel.id, input?.connectionId, input?.id),
+  const pageScope = (panelId: string, value: NavigationGuard) =>
+    revision(panelId, value.connectionId, value.focus, value.revision)
+  const firstPage = (panelId: string, target: NavigationTarget) => services.pages(pageScope(panelId, target), target)
+
+  orca.panels.handle('navigationReady', async (input, { panel, signal }) => {
+    if (panel.surface !== 'panel' || panel.contributionId !== 'kaneo') return null
+    const offer = await delivery.ready(panel.id, input?.connectionId, signal)
+    return offer && { ...offer, target: firstPage(panel.id, offer.target) }
+  })
+  orca.panels.handle('navigationAccept', async (input, { panel, signal }) => ({
+    accepted: await delivery.accept(panel.id, input?.connectionId, input?.id, signal),
   }))
 
   async function checked(input: NavigationGuard, intent: NavigationIntent, signal: AbortSignal, allowMigration = false) {
-    const target = await resolve(intent, signal)
+    const key = version
+    const target = await resolve(intent, signal).catch(error => {
+      if (!signal.aborted && key === version) unavailable()
+      throw error
+    })
+    if (target.warning && key === version && verified) unavailable()
     if (input?.focus !== target.focus || input.connectionId !== target.connectionId ||
         (!allowMigration && input.revision !== target.revision)) throw new Error(stale)
     return target
   }
 
   // A full project read may have published imported records. It cannot change the active tree.
-  orca.panels.handle('navigationRefresh', (input, request) => checked(input, input.intent, request.signal, true))
+  orca.panels.handle('navigationRefresh', async (input, request) =>
+    firstPage(request.panel.id, await checked(input, input.intent, request.signal, true)))
+  orca.panels.handle('navigationPage', async (input, { panel, signal }) => {
+    if (typeof input?.cursor !== 'string' || !input.cursor) throw new Error(stale)
+    const next = await checked(input, 'links', signal)
+    const page = services.pages(pageScope(panel.id, next), input.cursor)
+    if (page.warning !== next.warning || page.mode !== next.mode) throw new Error(stale)
+    return page
+  })
   orca.panels.handle('navigationEdit', async (input, request) => {
     // Cancel even a queued storage write if focus or project mapping changes.
     const signal = workflow.navigationSignal(request.signal)
@@ -158,11 +200,14 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
       if (!edge || current.mode !== 'list') throw new Error(stale)
       promote(data, input, edge.id)
     })
-    return checked(input, 'links', signal, true)
+    return firstPage(request.panel.id, await checked(input, 'links', signal, true))
   })
   function unavailable(projectId?: string, taskId?: string) {
-    if (verified && projectId && (verified.projectId !== projectId || (taskId && verified.taskId !== taskId))) return
+    if (projectId && trackedProject && trackedProject !== projectId) return
+    if (taskId && verified && verified.taskId !== taskId) return
+    delivery.cancel()
     pending?.abort()
+    readingStatus = false
     verified = undefined
     publish(++version, 'Kaneo', 'warning', 'Не удалось проверить доступ к задачам. Вызовите команду ещё раз.')
   }
@@ -170,8 +215,20 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
   return {
     refresh, unavailable,
     checkProjects(rows: Project[]) {
-      if (verified && !rows.some(row => row.id === verified?.projectId)) unavailable()
+      if (!rows.length || (trackedProject && rows.filter(row => row.id === trackedProject).length !== 1)) unavailable()
+      else if (readingStatus) refresh()
     },
-    stop() { version++; verified = undefined; pending?.abort(); delivery.cancel() },
+    checkBoard(projectId: string, rows: { id: string }[]) {
+      if (verified?.projectId === projectId && !rows.some(row => row.id === verified?.taskId)) unavailable(projectId)
+      else if (readingStatus) refresh()
+    },
+    stop() {
+      version++
+      verified = undefined
+      trackedProject = ''
+      readingStatus = false
+      pending?.abort()
+      delivery.cancel()
+    },
   }
 }

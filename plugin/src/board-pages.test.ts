@@ -126,3 +126,30 @@ test('pages 2500 worktrees and oversized primary candidate lists under the bridg
   assert.equal(ids.size, trees.length)
   assert.equal(count, 10000)
 })
+
+test('page a large navigation list by receiver and keep only the primary for a direct card', () => {
+  const pages = createBoardPages()
+  const entries = Array.from({ length: 10_001 }, (_, index) => ({
+    taskId: 'task-' + index, projectId: 'project', primary: index === 0, key: 'APP-' + index, title: 'Review',
+  }))
+  const target = {
+    connectionId: 'c', focus: 'focus', revision: 'r', projectId: 'project', branch: 'main', entries,
+    tree: { hostId: 'local', id: 'opaque', environment: 'local', projectId: 'group' },
+  }
+  const card = pages.navigation('a', { ...target, mode: 'card' })
+  checkSize(card)
+  assert.deepEqual(card.entries, [entries[0]])
+  let part = pages.navigation('a', { ...target, mode: 'list' })
+  const all = [...part.entries]
+  checkSize(part)
+  assert.ok(part.cursor)
+  while (part.cursor) {
+    const cursor = part.cursor
+    assert.throws(() => pages.navigation('b', cursor))
+    part = pages.navigation('a', cursor)
+    assert.throws(() => pages.navigation('a', cursor))
+    checkSize(part)
+    all.push(...part.entries)
+  }
+  assert.deepEqual(all, entries)
+})

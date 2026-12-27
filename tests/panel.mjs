@@ -1080,6 +1080,20 @@ async function checkActiveNavigation(browser, width, theme) {
   await host.getByText("Локальный компьютер").waitFor();
   await button(page, "Отмена").click();
   await button(page, "К списку задач").click();
+  await page.evaluate(() => window.fixture.changeLinks([{
+    id: "edge-1", environment: "local", tree: { id: "tree", environment: "local", hostId: "local", projectId: "repo" },
+    branch: "feat/APP-2", primary: false, unresolved: false, status: "available", replacements: [],
+  }]));
+  await show("list");
+  await button(overlay, "Открыть APP-1").click();
+  const star = overlay.getByRole("button", { name: /^Назначить основной/ });
+  await star.click();
+  await star.waitFor({ state: "hidden" });
+  await button(overlay, "К списку задач").click();
+  await button(overlay, "Сделать основной PLAN-2").waitFor();
+  await button(overlay, "Открыть PLAN-2").click();
+  await overlay.getByRole("heading", { name: "Разобрать отзывы" }).waitFor();
+  await back.click();
   await show("migrate");
   const search = overlay.getByRole("searchbox", { name: "Поиск по ключу или названию" });
   await search.waitFor();
@@ -1097,7 +1111,7 @@ async function checkActiveNavigation(browser, width, theme) {
   await back.click();
   assert.equal(await button(page, "Мои задачи").getAttribute("aria-pressed"), "true");
   await page.evaluate(() => window.fixture.showNavigation("card", false));
-  await page.waitForFunction(() => window.fixture.navigations.length === 4);
+  await page.waitForFunction(() => window.fixture.navigations.length === 5);
   assert.equal(await overlay.count(), 0);
   assert.deepEqual(await page.evaluate(() => [window.fixture.sent, window.fixture.trees]), [[], []]);
 
@@ -1119,6 +1133,17 @@ async function checkActiveNavigation(browser, width, theme) {
   assert.ok(await send.isDisabled());
   assert.equal(await prompt.inputValue(), "Проверить приём");
   assert.equal(await page.evaluate(() => window.fixture.sent.length), 1);
+
+  // The same task must not expose a second editor capable of clearing the suspended warning.
+  await show("list");
+  await button(overlay, "Открыть APP-1").click();
+  await overlay.getByRole("heading", { name: "Проверить сборку" }).waitFor();
+  assert.equal(await button(overlay, "Отправить в чат").count(), 0);
+  await button(overlay, "Вернуться к открытой форме").click();
+  await warning.waitFor();
+  assert.ok(await send.isDisabled());
+  assert.equal(await prompt.inputValue(), "Проверить приём");
+  await page.getByText(/Сервис \/ Ведение проекта/).waitFor();
 
   await show("setup");
   await button(page, "Настроить привязку проекта").click();

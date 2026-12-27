@@ -21,13 +21,13 @@ async function until(check: () => boolean) {
   assert.ok(check())
 }
 
-async function setup(storage: Record<string, JsonValue> = {}, mapped = true) {
-  const state = { opens: 0, denied: 0, branch: tree.branch, requests: [] as string[], focus: 'a' }
+async function setup(storage: Record<string, JsonValue> = {}, mapped = true, collision = false, hold = false) {
+  const state = { opens: 0, denied: 0, deniedTask: 't7', branch: tree.branch, requests: [] as string[], hold, lostProject: false, duplicate: false, release: undefined as (() => void) | undefined, focus: collision ? 'identity:key' : 'a' }
   const host = mockHost({ storage, secrets: {
     'connection-v1': JSON.stringify(config), ['project-links-' + account]: mapped ? links : '[]',
   }, results: {
     'workspace.readContext': () => ({ workspaceId: state.focus, branch: tree.branch, displayName: 'A', terminals: [] }),
-    'workspace.list': { workspaces: [workspace], truncated: false },
+    'workspace.list': { workspaces: [{ ...workspace, id: state.focus }], truncated: false },
     'project.list': { projects: [{ id: 'repo', name: 'Board', kind: 'git', path: '/test', hostId: 'local' }], truncated: false },
     'statusBar.update': { ok: true },
   } })
@@ -37,16 +37,29 @@ async function setup(storage: Record<string, JsonValue> = {}, mapped = true) {
     const path = new URL(String(input)).pathname
     state.requests.push(path)
     if (path === '/api/auth/organization/list') return Response.json([{ id: 'w', name: 'Demo' }])
-    if (path === '/api/project') return Response.json([project])
+    if (path === '/api/project') return Response.json(state.lostProject ? []
+      : state.duplicate ? [{ ...project, slug: 'OTHER' }, project] : [project])
+    if (path === '/api/task/tasks/p') return Response.json({
+      data: { id: 'p', columns: [], archivedTasks: [], plannedTasks: [
+        { id: 't8', projectId: 'p', title: 'Review', status: 'planned', number: 8, priority: 'high' },
+      ] }, pagination: { page: 1, totalPages: 1 },
+    })
     if (path.startsWith('/api/task/t')) {
-      if (state.denied) return new Response(null, { status: state.denied })
+      if (state.denied && path.endsWith(state.deniedTask)) return new Response(null, { status: state.denied })
+      if (state.hold) {
+        state.hold = false
+        await new Promise<void>(resolve => { state.release = resolve })
+      }
       return Response.json({ id: path.slice(-2), projectId: 'p', number: Number(path.slice(-1)),
         status: 'todo', priority: 'high', title: 'Review' })
     }
     throw new Error('Unexpected request')
   }
   const worker = await mountWorker({ default: orca => registerHandlers(orca, {
-    ...hostCli, localInventory: async () => ({ complete: true, trees: [{ ...tree, branch: state.branch }], projects: [group] }),
+    ...hostCli, localInventory: async () => ({ complete: true, trees: [
+      ...(collision ? [{ ...tree, identity: { key: 'other' }, hostId: 'remote', branch: 'feat/APP-42' }] : []),
+      { ...tree, identity: { key: 'key' }, branch: state.branch },
+    ], projects: [group] }),
     listKnownWorktrees: async () => ({ truncated: false, trees: [tree] }),
   }, { open: async () => { state.opens++ }, deadline: 1200 }) }, { host })
   const last = () => host.callsOf('statusBar.update').at(-1) as { text?: string; icon?: string; visible?: boolean } | undefined
@@ -97,6 +110,7 @@ test('resolves a verified empty tree, guards explicit links and rechecks the pri
     await until(() => reopened.last()?.text === 'APP-8 +1')
     assert.deepEqual(reopened.state.requests.filter(path => path.includes('/task/')), ['/api/task/t8'])
     assert.equal(reopened.state.opens, 0)
+    reopened.state.deniedTask = 't8'
     reopened.state.denied = 404
     await assert.rejects(reopened.worker.request('detail', { projectId: 'p', taskId: 't8' }))
     await until(() => reopened.last()?.icon === 'warning')
@@ -126,14 +140,109 @@ test('incomplete legacy coverage and an unmapped project cannot claim a verified
 })
 
 test('a checkout on the same worktree invalidates confirmation of a branch suggestion', async () => {
-  const app = await setup()
+  const app = await setup({}, true, true)
   try {
     const target = await app.command()
+    assert.equal(target.branch, tree.branch)
     app.state.branch = 'feat/APP-8'
     const { focus, connectionId, revision } = target
     await assert.rejects(app.worker.request('navigationEdit', {
       focus, connectionId, revision, projectId: 'p', taskId: 't7', kind: 'link',
     }))
     assert.equal((await app.command()).mode, 'search')
+  } finally { await app.close() }
+})
+
+async function pair(app: Awaited<ReturnType<typeof setup>>) {
+  const { tree, focus, connectionId, revision } = await app.command()
+  const linked = await app.worker.request('navigationEdit', {
+    focus, connectionId, revision, projectId: 'p', taskId: 't7', kind: 'link',
+  })
+  await app.worker.request('linkExistingTree', { projectId: 'p', taskId: 't8', tree, revision: linked.revision })
+  const list = await app.command()
+  await until(() => app.last()?.text === 'APP-7 +1')
+  return { focus, connectionId, revision: list.revision }
+}
+
+test('a missing primary clears the status and still permits promotion of an accessible sibling', async () => {
+  for (const denied of [403, 404]) {
+    const app = await setup()
+    try {
+      const current = await pair(app)
+      app.state.denied = denied
+      if (denied === 403) await app.worker.request('tasks', { projectId: 'p' })
+      else await app.worker.request('navigationRefresh', { ...current, intent: 'links' })
+      await until(() => app.last()?.icon === 'warning')
+      assert.equal(app.last()?.text, 'Kaneo')
+      const target = await app.command()
+      assert.equal(target.mode, 'list')
+      assert.ok(target.warning)
+      assert.deepEqual(target.entries.map(row => row.taskId), ['t8'])
+      await app.worker.request('navigationEdit', { ...current, projectId: 'p', taskId: 't8', kind: 'primary' })
+      await until(() => app.last()?.text === 'APP-8 +1')
+    } finally { await app.close() }
+  }
+})
+
+for (const reason of ['access', 'mapping']) test('cancel a delayed acknowledgement on loss of ' + reason, async () => {
+  const app = await setup()
+  try {
+    await pair(app)
+    const probes = () => app.worker.posts.filter(row => row.event === 'navigation.probe').length
+    const before = probes()
+    const done = app.worker.command('kaneo.links')
+    await until(() => probes() > before)
+    const offer = await app.worker.request('navigationReady', { connectionId: 'c' }, { panel: 'kaneo' })
+    app.state.hold = true
+    const result = app.worker.request('navigationAccept', { connectionId: 'c', id: offer!.id }, { panel: 'kaneo' })
+    await until(() => !!app.state.release)
+    if (reason === 'access') {
+      app.state.denied = 403
+      await assert.rejects(app.worker.request('detail', { projectId: 'p', taskId: 't7' }))
+      await until(() => app.last()?.icon === 'warning')
+    } else {
+      const pairs = await app.worker.request('projectLinks')
+      await app.worker.request('removeProjectLink', { kaneoId: 'p', revision: pairs.revision })
+    }
+    app.state.release!()
+    assert.equal((await result).accepted, false)
+    await done
+    if (reason === 'access') assert.equal(app.last()?.icon, 'warning')
+  } finally { app.state.release?.(); await app.close() }
+})
+
+test('a later empty catalog invalidates a verified zero and an outstanding cold-start task read', async () => {
+  const app = await setup()
+  let saved: Record<string, JsonValue>
+  try {
+    await until(() => app.last()?.icon === 'add')
+    app.state.lostProject = true
+    await app.worker.request('projects')
+    await until(() => app.last()?.icon === 'warning')
+    app.state.lostProject = false
+    await pair(app)
+    saved = app.host.data().storage as Record<string, JsonValue>
+  } finally { await app.close() }
+  const cold = await setup(saved, true, false, true)
+  try {
+    await until(() => !!cold.state.release)
+    cold.state.lostProject = true
+    await cold.worker.request('projects')
+    cold.state.release!()
+    await until(() => cold.last()?.icon === 'warning')
+    assert.equal(cold.last()?.text, 'Kaneo')
+  } finally { cold.state.release?.(); await cold.close() }
+})
+
+test('duplicate project IDs cannot supply a different task key for the primary', async () => {
+  const app = await setup()
+  try {
+    await pair(app)
+    app.state.duplicate = true
+    await app.worker.request('projects')
+    await until(() => app.last()?.icon === 'warning')
+    await app.worker.command('kaneo.primary')
+    await until(() => app.last()?.icon === 'warning')
+    assert.equal(app.last()?.text, 'Kaneo')
   } finally { await app.close() }
 })

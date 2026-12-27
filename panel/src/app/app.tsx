@@ -6,6 +6,7 @@ import type {
   TaskColumn,
   TaskRelation,
   TaskRow,
+  TaskSelection,
 } from "../../../plugin/src/protocol";
 import { TreeNavigation } from "../features/tasks/tree-navigation";
 import { useNavigation } from "../integration/orca/use-navigation";
@@ -38,6 +39,7 @@ export function App() {
   const [error, setError] = useState("");
   const [settings, setSettings] = useState<"connection" | "links">();
   const { offer, close } = useNavigation(connection?.connected && !settings ? connection.connectionId : "");
+  const [editor, setEditor] = useState<TaskSelection>();
   const [revision, setRevision] = useState(0);
   const [linkRevision, setLinkRevision] = useState(0);
   const pendingEdit = useRef(false);
@@ -124,6 +126,7 @@ export function App() {
               <TaskDesk
                 key={revision}
                 settingsOpen={!!settings || !!offer}
+                onEditor={setEditor}
                 initialProject={connection.projectId}
                 connectionId={connection.connectionId}
                 linkRevision={linkRevision}
@@ -138,6 +141,7 @@ export function App() {
             <TreeNavigation
               key={offer.id}
               offer={offer}
+              editor={editor}
               draftScope={connection.themeScope || "default"}
               onBack={close}
               onSetup={() => { close(); setSettings("links"); }}
@@ -157,6 +161,7 @@ const backlog: TaskColumn[] = [
 
 function TaskDesk({
   settingsOpen,
+  onEditor,
   initialProject,
   connectionId,
   linkRevision,
@@ -166,6 +171,7 @@ function TaskDesk({
   onSettings,
 }: {
   settingsOpen: boolean;
+  onEditor: (task?: TaskSelection) => void;
   initialProject: string;
   connectionId: string;
   linkRevision: number;
@@ -386,6 +392,10 @@ function TaskDesk({
       ? visible[0]
       : undefined;
   const taskId = detailDismissed ? "" : selected || task?.id || "";
+  const trackEditor = useCallback((active: boolean) => {
+    setEditing(active);
+    onEditor(active ? { projectId, taskId } : undefined);
+  }, [onEditor, projectId, taskId]);
   const detailOpen = openingLinkedTask || (mobileDetail && !!taskId);
   const message = [
     views.error,
@@ -477,7 +487,7 @@ function TaskDesk({
         catalog={catalog}
         rows={rows}
         columns={[...columns, ...backlog]}
-        onEditing={setEditing}
+        onEditing={trackEditor}
         onOpenTask={openLinkedTask}
         favorite={board?.pinned.includes(taskId) ?? false}
         onFavorite={board ? () => views.favorite(taskId) : undefined}

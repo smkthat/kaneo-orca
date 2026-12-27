@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import type { NavigationOffer, NavigationTarget, TaskCard, TaskSelection } from "../../../../plugin/src/protocol";
 import { Status } from "../../app/controls";
 import { readBoard } from "../../integration/orca/board";
-import { describeError, request } from "../../integration/orca/bridge";
+import { describeError, readNavigation, request } from "../../integration/orca/bridge";
 import type { ProjectCatalog } from "../settings/project-links";
 import { NavigationPicker } from "./navigation-picker";
 import { TaskDetail } from "./task-detail";
@@ -13,6 +13,7 @@ import { useBoardViews } from "./use-board-views";
 type Board = Awaited<ReturnType<typeof readBoard>>;
 type Props = {
   offer: NavigationOffer;
+  editor?: TaskSelection;
   draftScope: string;
   onBack: () => void;
   onSetup: () => void;
@@ -30,7 +31,7 @@ const stale = "Дерево или связи изменились. Вызови
 const noop = () => {};
 
 /** Keep the original desk mounted and scope every action to the explicitly opened card. */
-export function TreeNavigation({ offer, draftScope, onBack, onSetup }: Props) {
+export function TreeNavigation({ offer, editor, draftScope, onBack, onSetup }: Props) {
   const [target, setTarget] = useState(offer.target);
   const [card, setCard] = useState<TaskSelection | undefined>(primary(target));
   const [loaded, setLoaded] = useState<{ projectId: string; board: Board }>();
@@ -68,7 +69,8 @@ export function TreeNavigation({ offer, draftScope, onBack, onSetup }: Props) {
     void readBoard(active, signal).then(async data => {
       if (signal.aborted) return;
       if (!card && (mode === "migrate" || mode === "search")) {
-        const next = await request("navigationRefresh", { ...guard(target), intent: offer.intent }, { signal, timeoutMs: 45000 });
+        const first = await request("navigationRefresh", { ...guard(target), intent: offer.intent }, { signal, timeoutMs: 45000 });
+        const next = await readNavigation(first, signal);
         if (signal.aborted) return;
         if (next.mode === "migrate") throw new Error("Проверены не все связи. Обновите доску исходного проекта.");
         setTarget(next);
@@ -81,20 +83,22 @@ export function TreeNavigation({ offer, draftScope, onBack, onSetup }: Props) {
     return () => controller.abort();
   }, [active, board, needsBoard, mode, target, offer.intent, card]);
 
-  async function choose(kind: "open" | "primary" | "link", task: TaskSelection) {
+  async function choose(kind: "open" | "primary" | "link" | "return", task: TaskSelection) {
     if (action.current) return;
     action.current = new AbortController();
     const { signal } = action.current;
     setBusy(true);
     setError("");
     try {
-      const next = kind === "open"
+      const first = kind === "open" || kind === "return"
         ? await request("navigationRefresh", { ...guard(target), intent: "links" }, { signal })
         : await request("navigationEdit", { ...guard(target), ...task, kind }, { signal, timeoutMs: 45000 });
+      const next = await readNavigation(first, signal);
       if (signal.aborted) return;
       if (next.connectionId !== connectionId || next.focus !== target.focus) throw new Error(stale);
       if (kind === "open" && (next.revision !== target.revision || !next.entries.some(row =>
         row.taskId === task.taskId && row.projectId === task.projectId))) throw new Error(stale);
+      if (kind === "return" && next.mode !== "list") setLoaded(undefined);
       setTarget(next);
       setCard(kind === "open" ? task : primary(next));
     } catch (cause) {
@@ -120,7 +124,7 @@ export function TreeNavigation({ offer, draftScope, onBack, onSetup }: Props) {
         </Button>
         <h1 className="pr-1 text-right text-xs font-medium">{title}</h1>
       </header>
-      {(error || views.error) && <Status>{error || views.error}</Status>}
+      {(error || views.error || target.warning) && <Status>{error || views.error || target.warning}</Status>}
       {card && board && catalog ? (
         <TaskDetail
           key={JSON.stringify([card.projectId, card.taskId])}
@@ -131,13 +135,14 @@ export function TreeNavigation({ offer, draftScope, onBack, onSetup }: Props) {
           rows={board.tasks}
           columns={board.columns}
           onEditing={setEditing}
+          onReturnToEditor={editor?.taskId === card.taskId && editor.projectId === card.projectId ? onBack : undefined}
           onOpenTask={(projectId, taskId) => { setCard({ projectId, taskId }); return true; }}
           favorite={views.board?.pinned.includes(card.taskId) ?? false}
           onFavorite={views.board ? () => views.favorite(card.taskId) : undefined}
           onLoaded={visited}
           focusHeading
           mobileOpen={false}
-          onBack={mode === "list" ? () => setCard(undefined) : onBack}
+          onBack={mode === "list" ? () => void choose("return", card) : onBack}
         />
       ) : !card && (mode === "list" || (mode === "search" && board)) ? (
         <NavigationPicker

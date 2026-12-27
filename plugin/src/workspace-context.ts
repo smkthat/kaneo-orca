@@ -9,7 +9,7 @@ type Workspaces = HostResult<'workspace.list'>['workspaces']
 type Repositories = HostResult<'project.list'>['projects']
 
 /** Ignore folders, remote copies, truncated lists and colliding workspace selectors. */
-export function identifyLocal(id: string, workspaces: Workspaces, repos: Repositories, inventory: Inventory): TreeRef | null {
+function verifiedLocal(id: string, workspaces: Workspaces, repos: Repositories, inventory: Inventory) {
   if (!id || !inventory.complete) return null
   const matches = workspaces.filter(row => row.id === id)
   const workspace = matches[0]
@@ -27,7 +27,12 @@ export function identifyLocal(id: string, workspaces: Workspaces, repos: Reposit
   const groups = inventory.projects.filter(row => Array.isArray(row.sourceRepoIds) && row.sourceRepoIds.includes(tree.repoId))
   if (groups.length !== 1 || groups[0].kind !== 'git' || typeof tree.projectId !== 'string' ||
       !tree.projectId || groups[0].id !== tree.projectId) return null
-  return { id: tree.id, projectId: tree.projectId, environment: 'local', hostId: 'local' }
+  const ref: TreeRef = { id: tree.id, projectId: tree.projectId, environment: 'local', hostId: 'local' }
+  return { ref, branch: typeof tree.branch === 'string' ? tree.branch : '' }
+}
+
+export function identifyLocal(id: string, workspaces: Workspaces, repos: Repositories, inventory: Inventory) {
+  return verifiedLocal(id, workspaces, repos, inventory)?.ref ?? null
 }
 
 /** A unique name can only propose a new pair. It never replaces a saved ID. */
@@ -126,9 +131,8 @@ export function createFocus(orca: OrcaWorkerApi, inventory: typeof localInventor
       }
       signal.throwIfAborted()
       if (workspaces.truncated || repos.truncated) return empty()
-      const tree = identifyLocal(id, workspaces.workspaces, repos.projects, cli)
-      const branch = tree && cli.trees.find(row => row.id === tree.id)?.branch
-      return { tree, branch: typeof branch === 'string' ? branch : '', groups: cli.projects, focusEpoch: epoch, complete: !!tree }
+      const match = verifiedLocal(id, workspaces.workspaces, repos.projects, cli)
+      return { tree: match?.ref ?? null, branch: match?.branch ?? '', groups: cli.projects, focusEpoch: epoch, complete: !!match }
     } catch {
       signal.throwIfAborted()
       return empty()

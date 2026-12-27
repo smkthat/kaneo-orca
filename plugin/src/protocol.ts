@@ -117,7 +117,7 @@ export type NavigationEntry = TaskSelection & { key: string; title: string; prim
 export type NavigationTarget = {
   connectionId: string; focus: string; revision: string; tree: TreeRef
   mode: 'card' | 'list' | 'search' | 'setup' | 'migrate'
-  projectId: string; branch: string; entries: NavigationEntry[]
+  projectId: string; branch: string; entries: NavigationEntry[]; warning?: string; cursor?: string
 }
 export type NavigationOffer = { id: string; intent: NavigationIntent; target: NavigationTarget }
 export type NavigationGuard = Pick<NavigationTarget, 'connectionId' | 'focus' | 'revision'>
@@ -151,6 +151,7 @@ declare module 'orca' {
   }
   interface PluginRequests {
     navigationReady: { input: { connectionId: string }; output: NavigationOffer | null }
+    navigationPage: { input: NavigationGuard & { cursor: string }; output: NavigationTarget }
     navigationAccept: { input: { connectionId: string; id: string }; output: { accepted: boolean } }
     navigationRefresh: { input: NavigationGuard & { intent: NavigationIntent }; output: NavigationTarget }
     navigationEdit: { input: NavigationGuard & TaskSelection & { kind: 'link' | 'primary' }; output: NavigationTarget }

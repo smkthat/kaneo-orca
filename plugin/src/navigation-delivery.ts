@@ -20,13 +20,22 @@ export function createDelivery(options: {
 }) {
   let pending: Pending | undefined
 
-  async function check(ticket: Pending) {
-    const next = await options.resolve(ticket.intent, ticket.controller.signal)
-    ticket.controller.signal.throwIfAborted()
-    const old = ticket.target
-    if (!old || old.connectionId !== next.connectionId || old.focus !== next.focus ||
-        old.revision !== next.revision || old.mode !== next.mode) throw new Error('Контекст изменился.')
-    return next
+  async function check(ticket: Pending, receiver?: AbortSignal) {
+    const cancelled = () => ticket.finish(false)
+    receiver?.throwIfAborted()
+    receiver?.addEventListener('abort', cancelled, { once: true })
+    try {
+      const next = await options.resolve(ticket.intent, ticket.controller.signal)
+      ticket.controller.signal.throwIfAborted()
+      const old = ticket.target
+      if (!old || old.connectionId !== next.connectionId || old.focus !== next.focus ||
+          old.revision !== next.revision || old.mode !== next.mode || old.warning !== next.warning) {
+        throw new Error('Контекст изменился.')
+      }
+      return next
+    } finally {
+      receiver?.removeEventListener('abort', cancelled)
+    }
   }
 
   function start(intent: NavigationIntent, signal: AbortSignal) {
@@ -57,12 +66,13 @@ export function createDelivery(options: {
     })
   }
 
-  async function ready(panel: string, connection: string): Promise<NavigationOffer | null> {
+  async function ready(panel: string, connection: string, receiver?: AbortSignal): Promise<NavigationOffer | null> {
     const ticket = pending
     if (!panel || !ticket?.target || ticket.panel || ticket.target.connectionId !== connection) return null
     ticket.panel = panel
     try {
-      const target = await check(ticket)
+      const target = await check(ticket, receiver)
+      receiver?.throwIfAborted()
       if (ticket !== pending) return null
       ticket.offered = randomUUID()
       return { id: ticket.offered, intent: ticket.intent, target }
@@ -72,13 +82,14 @@ export function createDelivery(options: {
     }
   }
 
-  async function accept(panel: string, connection: string, id: string) {
+  async function accept(panel: string, connection: string, id: string, receiver?: AbortSignal) {
     const ticket = pending
     if (!id || !ticket?.target || ticket.offered !== id || ticket.panel !== panel ||
         ticket.target.connectionId !== connection) return false
     ticket.offered = undefined
     try {
-      const target = await check(ticket)
+      const target = await check(ticket, receiver)
+      receiver?.throwIfAborted()
       if (ticket !== pending) return false
       options.accepted?.(target)
       ticket.finish(true)

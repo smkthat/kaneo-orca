@@ -299,10 +299,14 @@ saved links. Each task is checked again when opened.
   Escape cancels the choice. If prompted, [link the project](#link-projects)
   first.
 - A warning means the plugin cannot verify the links or needs a primary.
-  Check access and refresh the source board to import older links.
+  If the primary task is unavailable, use **Связанные задачи** to check
+  the remaining links and choose a new primary. Refresh the source board
+  to import older links.
 
 Use **Вернуться к доске** to return to the same selection, filters and open
-form. Navigation alone never sends a message or creates a worktree.
+form. When the same task already has an open form, **Вернуться к открытой
+форме** takes you back to it. Navigation alone never sends a message or
+creates a worktree.
 Commands use the local plugin key `local.kaneo`. If no panel confirms the
 request, open Kaneo manually and check the active worktree. The plugin
 does not replay the request. Neither command sets a default shortcut.
@@ -382,7 +386,8 @@ the worker, manifest, panel and licenses.
 Tests simulate 500 tasks including the archive, large responses, partial
 failures and cancellation. The worker transfers the board and relations
 in chunks up to 768 KiB. The same limit applies to worktree links and
-primary task choices. Each data set can use up to 16 chunks. Cursors
+primary task choices, including the list for the active worktree.
+Each data set can use up to 16 chunks. Cursors
 expire after 60 seconds. The panel reports an error if a limit is exceeded.
 
 [CI](.github/workflows/check.yml) runs portable Node.js tests on macOS and

@@ -163,7 +163,7 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli,
   if (navigation) {
     active = registerActiveTree(orca, {
       ...navigation, connection, account: accountScope, projects, signal: taskReader.readSignal,
-      workflow, trees: treeWorkflow,
+      workflow, trees: treeWorkflow, pages: boardPages.navigation,
     })
     navigation.onStop?.(active.stop)
   }
@@ -314,6 +314,7 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli,
       throw error
     })
     signal.throwIfAborted()
+    active?.checkBoard(project.id, board.tasks)
     await treeWorkflow.importBoard(config, project.id, board.tasks, signal)
     signal.throwIfAborted()
     return boardPages.tasks(pageScope, board)
