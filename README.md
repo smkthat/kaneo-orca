@@ -219,16 +219,19 @@ task key and link in the initial agent message, select **Передать ном
 After creation, the panel shows the actual branch, how the agent started
 and whether Orca accepted the message. Local branches appear as short names
 such as `feature/app-1` even if Orca returns `refs/heads/feature/app-1`.
-The plugin saves the link after Orca confirms creation. If saving fails,
-check the existing worktree in Orca and link it manually when storage is
-available. Creating it again could duplicate the action.
+Before creation the plugin reserves a local recovery record. If it cannot
+save that record, creation does not start. If Orca confirms creation but
+the link fails to save, check the existing worktree in Orca and link it
+manually when storage is available. The warning survives a restart.
+Creating the worktree again could duplicate the action.
 
 ## Manage worktree links
 
 In **Рабочие деревья**, choose **Привязать дерево**, select an existing
 local Git worktree and click **Привязать**. A task key in the branch is
 only a hint. The plugin checks the host, project and worktree IDs again
-when you save. Changing a project mapping leaves these links in place.
+when you save. Use the project and short ID to distinguish identical
+branch names. Changing a project mapping leaves these links in place.
 
 A task can have more than ten links. **Показать все** expands the first
 three. In **Настройки → Привязки проектов**, set **Отображение рабочих
@@ -323,7 +326,8 @@ the worker, manifest, panel and licenses.
 
 Tests simulate 500 tasks including the archive, large responses, partial
 failures and cancellation. The worker transfers the board and relations
-in chunks up to 768 KiB. Each data set can use up to 16 chunks. Cursors
+in chunks up to 768 KiB. The same limit applies to worktree links and
+primary task choices. Each data set can use up to 16 chunks. Cursors
 expire after 60 seconds. The panel reports an error if a limit is exceeded.
 
 [CI](.github/workflows/check.yml) runs portable Node.js tests on macOS and

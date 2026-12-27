@@ -230,7 +230,7 @@ async function checkWorktree(page) {
   await openTask(page, "Разобрать отзывы");
   await button(page, "К списку задач").click();
   await openTask(page, "Проверить сборку");
-  await section.getByText("Эта Orca · Доступно").waitFor();
+  await section.getByText(/Эта Orca · .* · Доступно/).waitFor();
   const updatedGroup = page
     .locator(".task-pane section")
     .filter({ has: page.locator("h2", { hasText: "Готово" }) });
@@ -647,6 +647,9 @@ async function checkTreeLinks(browser, width) {
     branch: "topic/" + i, primary: i !== 1, unresolved: false, status: "available",
     replacements: i === 0 ? replacements : [],
   }));
+  edges[5].branch = "main";
+  edges[6].branch = "main";
+  edges[6].tree.projectId = "other-repo";
   Object.assign(edges[2], {
     tree: null, environment: "SSH", status: "unknown", unresolved: true, primary: false,
   });
@@ -668,6 +671,10 @@ async function checkTreeLinks(browser, width) {
   await items.nth(3).getByText(/Нет в списке Orca/).waitFor();
   await items.nth(4).getByText(/remote-host/).waitFor();
   assert.ok(await section.evaluate(node => node.scrollWidth <= node.clientWidth));
+  const otherRepo = items.nth(6).getByRole("button", { name: /Отвязать main.*other-repo.*tree-6/ });
+  await otherRepo.click();
+  await section.getByRole("group", { name: "Отвязка дерева" }).getByText(/other-repo.*tree-6/).waitFor();
+  await button(section, "Отмена").click();
   const detach = button(section, "Подтвердить отвязку");
   const remove = (index) => items.nth(index).getByRole("button", { name: /^Отвязать/ }).click();
   await remove(0);
@@ -724,6 +731,12 @@ async function checkTreeLinks(browser, width) {
   await button(section, "Отмена").click();
   assert.ok(await section.evaluate(node => node.scrollWidth <= node.clientWidth));
   assert.equal((await writes()).length, 5);
+  if (await expand.isVisible()) await expand.click();
+  const otherChip = section.getByRole("button", { name: /Отвязать main.*other-repo.*tree-6/ });
+  await otherChip.click();
+  await detach.click();
+  await otherChip.waitFor({ state: "hidden" });
+  assert.equal((await writes())[5].input.edgeId, "edge-6");
   const single = { ...edges[0], branch: "one-successor", replacements: replacements.slice(0, 1) };
   await page.evaluate(row => window.fixture.changeLinks([row]), single);
   await section.getByText("one-successor").waitFor();
@@ -732,11 +745,11 @@ async function checkTreeLinks(browser, width) {
   assert.equal(await section.getByRole("combobox").count(), 0);
   await detach.press("Escape");
   await detach.waitFor({ state: "hidden" });
-  assert.equal((await writes()).length, 5);
+  assert.equal((await writes()).length, 6);
   await remove(0);
   await detach.click();
   await section.getByText("Нет связанных деревьев.").waitFor();
-  assert.deepEqual((await writes()).slice(5).map(({ name, input }) =>
+  assert.deepEqual((await writes()).slice(6).map(({ name, input }) =>
     [name, input.edgeId, input.replacement]), [["unlinkTaskTree", "edge-0", undefined]]);
   assert.deepEqual(await page.evaluate(() => [
     window.fixture.trees, window.fixture.sent, window.fixture.manual, window.fixture.unexpected,

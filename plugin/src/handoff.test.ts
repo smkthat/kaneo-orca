@@ -1,4 +1,5 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import type { JsonValue } from 'orca/worker'
 import type { PluginRequestInput } from 'orca'
 import type { TaskRow } from './protocol.ts'
 import * as hostCli from './chat.ts'
@@ -226,7 +227,7 @@ async function fixture(options: Parameters<typeof mockHost>[0] = {}) {
   const created: hostCli.CreateWorktreeOptions[] = []
   const state = {
     userId: 'demo', taskNumber: 1, projectId: 'repo', availability: 'present', failCreation: false,
-    beforeSend: async () => {},
+    beforeSend: async () => {}, beforeReceipt: () => {}, denied: '',
   }
   const cli: typeof hostCli = {
     ...hostCli,
@@ -244,6 +245,7 @@ async function fixture(options: Parameters<typeof mockHost>[0] = {}) {
     createOrcaWorktree: async options => {
       created.push(options)
       if (state.failCreation) throw new Error('Создание не подтверждено.')
+      state.beforeReceipt()
       return { worktreeId: 'tree1', branch: 'actual-branch', message: 'Готово.', promptDelivered: false }
     },
     listOrcaProjects: async () => [{ id: 'repo', label: 'Repo' }],
@@ -274,8 +276,9 @@ async function fixture(options: Parameters<typeof mockHost>[0] = {}) {
         isFinal: false, tasks: [boardTask] }], archivedTasks: [], plannedTasks: [] },
       pagination: { page: 1, totalPages: 1, relatedPage: 1, relatedTotalPages: 1 },
     })
-    if (path === '/api/task/t') return Response.json({
-      id: 't', projectId: 'p', number: state.taskNumber, status: 'todo', priority: 'high',
+    if (state.denied && path === '/api/task/' + state.denied) return new Response(null, { status: 403 })
+    if (['/api/task/t', '/api/task/other', '/api/task/third'].includes(path)) return Response.json({
+      id: path.slice('/api/task/'.length), projectId: 'p', number: state.taskNumber, status: 'todo', priority: 'high',
       title: 'Не передавать', description: 'Фрагмент\r\nиз карточки\n' + 'Личные данные'.repeat(8000),
     })
     if (path === '/api/github-integration/project/p') return Response.json({ branchPattern: 'gh/{number}' })
@@ -446,14 +449,37 @@ test('imports before board filtering without extra task reads and exposes incomp
   }
 })
 
-test('reports storage failure after creation without repeating a successful CLI action', async () => {
+test('checks durable storage before starting a worktree', async () => {
   const { worker, created, close } = await fixture({ results: { 'storage.set': () => { throw new Error('full') } } })
   try {
     await worker.request('connect', config)
-    const result = await worker.request('createWorktree', tree)
+    await assert.rejects(worker.request('createWorktree', tree), /Создание не запускалось/)
+    assert.equal(created.length, 0)
+  } finally { await close() }
+})
+
+test('a failed index write after creation survives restart until manual recovery of that task', async () => {
+  const first = await fixture()
+  try {
+    await first.worker.request('connect', config)
+    first.state.beforeReceipt = () => first.host.respond('storage.set', () => { throw new Error('full') })
+    const result = await first.worker.request('createWorktree', tree)
     assert.ok('worktreeId' in result && result.message.includes('Не удалось сохранить связь'))
-    assert.equal(created.length, 1)
-    assert.equal((await worker.request('linkedWork', selection)).complete, false)
+    assert.equal(first.created.length, 1)
+    assert.equal((await first.worker.request('linkedWork', selection)).complete, false)
+  } finally { await first.close() }
+  const { worker, close, created } = await fixture({ storage: first.host.data().storage as Record<string, JsonValue> })
+  try {
+    await worker.request('connect', config)
+    const snapshot = await worker.request('linkedWork', selection)
+    assert.equal(snapshot.complete, false)
+    assert.equal((await worker.request('linkedWork', { ...selection, taskId: 'other' })).complete, true)
+    const ref = (await worker.request('treeChoices', selection)).choices[0].tree
+    assert.equal((await worker.request('linkedTasks', { tree: ref })).complete, false)
+    await worker.request('linkExistingTree', { ...selection, tree: ref, revision: snapshot.revision })
+    assert.equal((await worker.request('linkedWork', selection)).complete, true)
+    assert.equal((await worker.request('linkedTasks', { tree: ref })).complete, true)
+    assert.equal(created.length, 0)
   } finally { await close() }
 })
 
@@ -480,5 +506,33 @@ test('remapping a project keeps existing tree identities and only one panel can 
     await worker.request('updateWorkflow', { change: { kind: 'treeLayout', layout: 'chips' }, revision: settings.revision })
     await worker.request('connect', config)
     assert.equal((await worker.request('linkedWork', selection)).layout, 'chips')
+  } finally { await close() }
+})
+
+test('denied successors leave the full membership and primary unchanged', async () => {
+  const { worker, state, close } = await fixture()
+  try {
+    await worker.request('connect', config)
+    const ref = (await worker.request('treeChoices', selection)).choices[0].tree
+    const add = async (taskId: string) => {
+      const current = await worker.request('linkedWork', selection)
+      await worker.request('linkExistingTree', { ...selection, taskId, tree: ref, revision: current.revision })
+    }
+    await add('t')
+    for (const id of ['other', 'third']) {
+      await add(id)
+      const before = await worker.request('linkedWork', selection)
+      state.denied = 'other'
+      await assert.rejects(worker.request('linkedWork', { ...selection, taskId: 'other' }), /403/)
+      await assert.rejects(worker.request('unlinkTaskTree', {
+        ...selection, edgeId: before.trees[0].id, revision: before.revision,
+        ...(id === 'third' && { replacement: { projectId: 'p', taskId: 'other' } }),
+      }), /403/)
+      state.denied = ''
+      const after = await worker.request('linkedTasks', { tree: ref })
+      assert.equal(after.revision, before.revision)
+      assert.deepEqual(after.primary, selection)
+      assert.equal(after.tasks.length, id === 'other' ? 2 : 3)
+    }
   } finally { await close() }
 })

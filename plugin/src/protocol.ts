@@ -94,7 +94,7 @@ export type TreeLink = LinkedTree & {
   replacements: (TaskSelection & { label: string })[]
 }
 export type LinkedWork = {
-  trees: TreeLink[]; revision: string; complete: boolean; warning?: string; layout: TreeLayout
+  cursor?: string; trees: TreeLink[]; revision: string; complete: boolean; warning?: string; layout: TreeLayout
 }
 export type TreeChoice = { tree: TreeRef; branch: string; label: string; suggested: boolean }
 export type TreeLinksResult = {
@@ -126,7 +126,7 @@ declare module 'orca' {
       input: TaskSelection & CreateWorktreeOptions & MessageContext & { includeTask: boolean; orcaProjectId: string };
       output: { branch: string; message: string; worktreeId: string; promptDelivered: boolean } | Unconfirmed
     }
-    linkedWork: { input: TaskSelection; output: LinkedWork }
+    linkedWork: { input: TaskSelection & { cursor?: string }; output: LinkedWork }
     treeChoices: { input: TaskSelection; output: { choices: TreeChoice[]; warning?: string } }
     linkedTasks: { input: { tree: TreeRef }; output: TreeLinksResult }
     linkExistingTree: { input: TaskSelection & { tree: TreeRef; revision: string }; output: LinkedWork }

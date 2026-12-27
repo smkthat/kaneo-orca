@@ -2,7 +2,7 @@ import { assert, test } from 'orca/testing'
 import type { JsonValue } from 'orca/worker'
 import { revision } from './workflow-preferences.ts'
 import {
-  attach, detach, loadIndex, saveIndex, findLinks, promote, reverseLinks, treeKey, migrateBoard,
+  attach, detach, loadIndex, saveIndex, findLinks, promote, reverseLinks, treeKey, migrateBoard, legacyCovered,
 } from './tree-links.ts'
 
 /** Enforce the Desktop limits using the host's indented file representation. */
@@ -210,4 +210,62 @@ test('an aborted inventory cannot publish a link and stale saves cannot supersed
   await saveIndex(storage, account, data)
   await assert.rejects(saveIndex(storage, account, stale))
   assert.deepEqual(reverseLinks(await loadIndex(storage, account), tree).primary, task)
+})
+
+test('a newly created tree and its removal never consume an ambiguous 0.3.0 source on another host', async () => {
+  const { storage, values } = fixture()
+  values.set(treeKey(account, 'p', 't'), [{ id: row.id, environment: 'local', branch: 'old' }])
+  const data = await loadIndex(storage, account)
+  const remote = { ...tree, hostId: 'ssh:peer' }
+  const both = async () => ({ trees: [row, { ...row, hostId: remote.hostId }], truncated: false })
+  attach(data, task, remote, 'new', 'created')
+  assert.equal((await migrateBoard(storage, account, 'p', board, data, both)).complete, false)
+  assert.equal(findLinks(data, task).length, 2)
+  detach(data, task, findLinks(data, task).find(link => link.tree)!.id)
+  attach(data, task, remote, 'new', 'created')
+  assert.equal(findLinks(data, task).length, 2)
+  detach(data, task, findLinks(data, task).find(link => link.tree)!.id)
+  await migrateBoard(storage, account, 'p', board, data, inventory)
+  assert.deepEqual(reverseLinks(data, tree).primary, task)
+  assert.equal(await legacyCovered(storage, data), true)
+})
+
+test('retries unresolved identities even after a rollback evicts their original source', async () => {
+  const { storage, values } = fixture()
+  const key = treeKey(account, 'p', 't')
+  values.set(key, [{ id: row.id, environment: 'local', branch: 'old' }])
+  const data = await loadIndex(storage, account)
+  const partial = async () => ({ trees: [], truncated: true })
+  await migrateBoard(storage, account, 'p', board, data, partial)
+  values.delete(key)
+  await migrateBoard(storage, account, 'p', board, data, partial)
+  assert.equal(await legacyCovered(storage, data), false)
+  await saveIndex(storage, account, data)
+  const after = await loadIndex(storage, account)
+  await migrateBoard(storage, account, 'p', board, after, inventory)
+  assert.deepEqual(reverseLinks(after, tree).primary, task)
+  assert.equal(await legacyCovered(storage, after), true)
+})
+
+test('only previously attributed legacy keys can be excluded for a different account', async () => {
+  const { storage, values } = fixture()
+  values.set(treeKey(account, 'p', 't'), [{ id: row.id, environment: 'local', branch: 'old' }])
+  const other = await loadIndex(storage, revision('other'))
+  assert.equal(await legacyCovered(storage, other), false)
+  const data = await loadIndex(storage, account)
+  await migrateBoard(storage, account, 'p', board, data, inventory)
+  await saveIndex(storage, account, data)
+  assert.equal(await legacyCovered(storage, other), true)
+  values.set(treeKey(account, 'p', 'unknown'), [])
+  assert.equal(await legacyCovered(storage, other), false)
+})
+
+test('pending records never share labels across tasks with unverified equal IDs', async () => {
+  const { storage, values } = fixture()
+  const data = await loadIndex(storage, account)
+  for (const project of ['p', 'q']) {
+    values.set(treeKey(account, project, 't'), [{ id: row.id, environment: 'local', branch: 'old-' + project }])
+    await migrateBoard(storage, account, project, board, data, async () => ({ trees: [], truncated: true }))
+    assert.equal(findLinks(data, { projectId: project, taskId: 't' })[0].branch, 'old-' + project)
+  }
 })

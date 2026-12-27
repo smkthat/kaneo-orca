@@ -18,11 +18,32 @@ type Editor = { kind: "link" } | { kind: "unlink"; edge: TreeLink };
 type EditorProps = { busy: boolean; cancel: () => void };
 const smallButton = "h-7 px-2 text-xs sm:h-7 sm:text-xs";
 
+/** Collect one revision before exposing actions, including fragmented replacement lists. */
+async function collectLinks(task: Selection, first: LinkedWork, signal?: AbortSignal): Promise<LinkedWork> {
+  const edges = new Map<string, TreeLink>();
+  let page = first;
+  for (;;) {
+    for (const edge of page.trees) {
+      const current = edges.get(edge.id);
+      if (current) current.replacements.push(...edge.replacements);
+      else edges.set(edge.id, { ...edge, replacements: [...edge.replacements] });
+    }
+    if (!page.cursor) return { ...first, cursor: undefined, trees: [...edges.values()] };
+    page = await request("linkedWork", { ...task, cursor: page.cursor }, { signal });
+    if (page.revision !== first.revision) throw new Error("Связи изменились. Обновите список.");
+  }
+}
+
 /** A remote host can have the same branch name as a local worktree. */
 function treeLocation(edge: TreeLink) {
   const host = edge.tree?.hostId;
   const location = edge.environment === "local" ? "Эта Orca" : edge.environment;
-  return host && host !== "local" ? location + " · " + host : location;
+  return [
+    location,
+    host && host !== "local" && host,
+    edge.tree?.projectId,
+    (edge.tree?.id || edge.id).slice(0, 8),
+  ].filter(Boolean).join(" · ");
 }
 
 /** A suggested branch is a hint only. The picker submits the exact selected reference. */
@@ -205,6 +226,7 @@ function TreePanel({ projectId, taskId, creating, onEditing }: TreeProps) {
       setReading(true);
       setReadError("");
       request("linkedWork", { projectId, taskId }, { signal })
+        .then((first) => collectLinks({ projectId, taskId }, first, signal))
         .then((result) => {
           if (!signal.aborted) setWork(result);
         })
@@ -252,7 +274,7 @@ function TreePanel({ projectId, taskId, creating, onEditing }: TreeProps) {
     setSaving(true);
     setFeedback("");
     try {
-      setWork(await change());
+      setWork(await collectLinks({ projectId, taskId }, await change()));
     } catch (cause) {
       setFeedback(describeError(cause, "Не удалось изменить связь. Проверьте список."));
       invalidated.current = true;
@@ -354,13 +376,13 @@ function TreePanel({ projectId, taskId, creating, onEditing }: TreeProps) {
                 <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                   <code className="text-xs">{branch}</code>
                   <div className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
-                    <span>{place} · {labels[edge.status]}</span>
+                    <span className="min-w-0">{place} · {labels[edge.status]}</span>
                     <span className={edge.primary ? "font-medium text-foreground" : undefined}>{role}</span>
                   </div>
                 </div>
                 {edge.tree && !edge.primary && edge.status === "available" && (
                   <IconButton
-                    label={"Назначить основной для " + branch}
+                    label={"Назначить основной для " + branch + " · " + place}
                     className="size-7"
                     disabled={disabled || !!editor}
                     onClick={() => save(() => request("setPrimaryTask", { ...selection, edgeId: edge.id }))}
@@ -369,7 +391,7 @@ function TreePanel({ projectId, taskId, creating, onEditing }: TreeProps) {
                   </IconButton>
                 )}
                 <IconButton
-                  label={"Отвязать " + branch}
+                  label={"Отвязать " + branch + " · " + place}
                   className="size-7"
                   disabled={disabled || !!editor}
                   onClick={(event) => open({ kind: "unlink", edge }, event.currentTarget)}

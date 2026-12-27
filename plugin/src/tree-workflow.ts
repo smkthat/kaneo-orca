@@ -2,8 +2,10 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { getTaskSummary, type Config, type Project } from './api.ts'
 import type * as hostCli from './chat.ts'
+import type { createBoardPages } from './board-pages.ts'
 import { displayBranch } from './git-ref.ts'
 import type { LinkedWork, TaskSelection, TreeChoice, TreeRef } from './protocol.ts'
+import { creationJournal } from './tree-recovery.ts'
 import { taskKey } from './task-reader.ts'
 import {
   attach, availability, detach, findLinks, labelTask, legacyCovered, loadIndex, migrateBoard,
@@ -15,6 +17,7 @@ import { identifyLocal } from './workspace-context.ts'
 
 type Connection = Config & { connectionId: string }
 type Services<C extends Connection> = {
+  pages: ReturnType<typeof createBoardPages>['linkedWork']
   connection(): Promise<C>
   account(config: C): string
   serialize<T>(action: () => Promise<T>): Promise<T>
@@ -70,8 +73,11 @@ async function choices(orca: OrcaWorkerApi, cli: typeof hostCli, key: string, si
 export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, cli: typeof hostCli, services: Services<C>) {
   const { connection, account, serialize, projects } = services
   const { storage } = orca
+  const pageScope = (config: C, task: TaskSelection) => revision(config.connectionId, task.projectId, task.taskId)
   const failedImports = new Set<string>()
-  const failedCreations = new Set<string>()
+  const journal = creationJournal(storage)
+  const reserve = (config: C, task: TaskSelection, target: Omit<TreeRef, 'id'>) =>
+    journal.begin(account(config), task, target)
   const notify = () => orca.panels.post('treeLinks.changed', {})
   const snapshot = (config: C) => serialize(() => loadIndex(storage, account(config)))
 
@@ -93,19 +99,22 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
   }
 
   /** Creation has already happened, even if the panel disconnected during the CLI call. */
-  async function created(config: C, task: TaskSelection, key: string, tree: TreeRef, branch: string) {
+  async function created(config: C, task: TaskSelection, key: string, tree: TreeRef, branch: string,
+    receipt: Awaited<ReturnType<typeof reserve>>) {
     const scope = account(config)
     try {
       await serialize(async () => {
         const data = await loadIndex(storage, scope)
-        attach(data, task, tree, branch)
+        attach(data, task, tree, branch, 'created')
         labelTask(data, task, key)
         await saveIndex(storage, scope, data)
       })
     } catch {
-      failedCreations.add(scope)
+      await receipt.interrupted(tree.id)
+      notify()
       return false
     }
+    await receipt.commit()
     notify()
     return true
   }
@@ -123,7 +132,8 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     const read = inventoryReader(cli)
     const trees = findLinks(data, task)
     const source = treeKey(scope, task.projectId, task.taskId)
-    let complete = !failedCreations.has(scope) && !failedImports.has(scope + ':' + task.projectId) &&
+    const pending = await journal.matching(scope, task)
+    let complete = !pending && !failedImports.has(scope + ':' + task.projectId) &&
       await legacyCovered(storage, data, source)
     await Promise.all(trees.map(async edge => {
       if (!edge.tree) complete = false
@@ -138,13 +148,22 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     }))
     const { treeLayout } = await preferences(storage, scope, config.connectionId)
     signal.throwIfAborted()
-    return { trees, complete, layout: treeLayout, revision: stamp(config, data), ...(!complete && { warning: incomplete }) }
+    const warning = pending ? 'Проверьте созданное дерево в Orca и привяжите его вручную. Не создавайте его повторно.' : incomplete
+    return services.pages(pageScope(config, task), {
+      trees, complete, layout: treeLayout, revision: stamp(config, data), ...(!complete && { warning }),
+    })
   }
 
   orca.panels.handle('linkedWork', async (task, request) => {
     const signal = services.signal(request.signal)
     const config = await connection()
-    const { visible } = await access(config, task, signal)
+    const { project, visible } = await access(config, task, signal)
+    signal.throwIfAborted()
+    if (task.cursor !== undefined) {
+      if (typeof task.cursor !== 'string') throw new Error('Проверьте курсор.')
+      return services.pages(pageScope(config, task), task.cursor)
+    }
+    await getTaskSummary(config, project.id, task.taskId, signal)
     return readWork(config, task, await snapshot(config), visible, signal)
   })
 
@@ -166,7 +185,7 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     const data = await snapshot(config)
     const result = reverseLinks(data, tree)
     const scope = account(config)
-    let complete = !failedCreations.has(scope) && ![...failedImports].some(key => key.startsWith(scope + ':')) &&
+    let complete = !(await journal.matching(scope, undefined, tree)) && ![...failedImports].some(key => key.startsWith(scope + ':')) &&
       await legacyCovered(storage, data)
     const catalog = await projects(config, false, () => { complete = false }, signal)
     const visible = new Set(catalog.map(p => p.id))
@@ -180,7 +199,7 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
 
   type Edit = TaskSelection & { revision: string }
   async function edit(task: Edit, request: AbortSignal,
-    apply: (data: TreeIndex, key: string, visible: Set<string>, signal: AbortSignal) => Promise<void>) {
+    apply: (data: TreeIndex, key: string, visible: Set<string>, signal: AbortSignal, config: C) => Promise<TreeRef | void>) {
     const signal = services.signal(request)
     const config = await connection()
     const data = await snapshot(config)
@@ -189,8 +208,11 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     const { project, visible } = await access(config, task, signal)
     const summary = await getTaskSummary(config, project.id, task.taskId, signal)
     const key = taskKey(summary, project)
-    await apply(data, key, visible, signal)
-    await serialize(() => saveIndex(storage, account(config), data, signal))
+    const linked = await apply(data, key, visible, signal, config)
+    await serialize(async () => {
+      await saveIndex(storage, account(config), data, signal)
+      if (linked) await journal.recover(account(config), task, linked).catch(() => undefined)
+    })
     notify()
     return readWork(config, task, data, visible, signal)
   }
@@ -202,6 +224,7 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
       if (!choice) throw new Error('Дерево недоступно. Обновите список.')
       attach(data, input, choice.tree, choice.branch)
       labelTask(data, input, key)
+      return choice.tree
     }))
 
   orca.panels.handle('setPrimaryTask', (input, request) => edit(input, request.signal, async data => {
@@ -211,11 +234,18 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     promote(data, input, input.edgeId)
   }))
 
-  orca.panels.handle('unlinkTaskTree', (input, request) => edit(input, request.signal, async (data, _, visible) => {
-    const edge = findLinks(data, input).find(link => link.id === input.edgeId)
-    if (edge?.replacements.some(t => !visible.has(t.projectId))) throw new Error('Не все связанные проекты доступны.')
-    detach(data, input, input.edgeId, input.replacement)
-  }))
+  orca.panels.handle('unlinkTaskTree', (input, request) => edit(input, request.signal,
+    async (data, _, visible, signal, config) => {
+      const edge = findLinks(data, input).find(link => link.id === input.edgeId)
+      if (edge?.replacements.some(t => !visible.has(t.projectId))) throw new Error('Не все связанные проекты доступны.')
+      // Mutate the isolated snapshot only. A denied successor must never be published.
+      const next = detach(data, input, input.edgeId, input.replacement)
+      if (next) {
+        const { project } = await access(config, next, signal)
+        const summary = await getTaskSummary(config, project.id, next.taskId, signal)
+        labelTask(data, next, taskKey(summary, project))
+      }
+    }))
 
-  return { importBoard, created }
+  return { importBoard, reserve, created }
 }

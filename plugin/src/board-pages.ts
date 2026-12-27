@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { PluginRequestOutput } from 'orca'
-import type {} from './protocol.ts'
+import type { LinkedWork, TreeLink } from './protocol.ts'
 
 type Board = PluginRequestOutput<'tasks'>
 type Relations = PluginRequestOutput<'taskRelations'>
@@ -11,7 +11,7 @@ const maxPages = 16
 const maxPending = 2
 const cursorLifetime = 60_000
 
-function partition<T>(empty: () => T) {
+function partition<T>(empty: () => T, budget = rowsBudget) {
   let page = empty()
   const pages = [page]
   let size = 0
@@ -19,8 +19,8 @@ function partition<T>(empty: () => T) {
   function add<R>(rows: R[], select: (part: T) => R[]) {
     for (const row of rows) {
       const bytes = Buffer.byteLength(JSON.stringify(row)) + 1
-      if (bytes > rowsBudget) throw new Error('Одна строка доски Kaneo слишком велика для передачи в Orca.')
-      if (size + bytes > rowsBudget) {
+      if (bytes > budget) throw new Error('Одна строка доски Kaneo слишком велика для передачи в Orca.')
+      if (size + bytes > budget) {
         if (pages.length >= maxPages) throw new Error('Доска Kaneo слишком велика для передачи в Orca.')
         page = empty()
         pages.push(page)
@@ -81,12 +81,28 @@ export function createBoardPages() {
     add(source.relations, page => page.relations)
     return pages
   })
+  const work = reader<LinkedWork>(source => {
+    const budget = rowsBudget - 4096
+    const { pages, add } = partition<LinkedWork>(() => ({ ...source, trees: [] }), budget)
+    // Split a large successor list as consecutive fragments of the same edge.
+    function append(row: TreeLink) {
+      if (row.replacements.length > 1 && Buffer.byteLength(JSON.stringify(row)) + 1 > budget) {
+        const half = Math.floor(row.replacements.length / 2)
+        append({ ...row, replacements: row.replacements.slice(0, half) })
+        append({ ...row, replacements: row.replacements.slice(half) })
+      } else add([row], page => page.trees)
+    }
+    for (const tree of source.trees) append(tree)
+    return pages
+  })
   return {
+    linkedWork: work.read,
     tasks: tasks.read,
     taskRelations: relations.read,
     clear() {
       tasks.clear()
       relations.clear()
+      work.clear()
     },
   }
 }

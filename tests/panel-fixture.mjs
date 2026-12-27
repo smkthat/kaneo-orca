@@ -182,9 +182,19 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
               id: "ref", key: "PLAN-2", projectId: "q", kind: "related", taskId: "t2", title: "Задача другого проекта",
               completed: false, assigned: false, assignee: "", status: "todo",
             }] : [] };
-          case "linkedWork":
+          case "linkedWork": {
             fixture.treeReads++;
-            return linkedWork(input);
+            const page = linkedWork(input);
+            if (page.trees.length < 5) return page;
+            if (input.cursor === "remaining") return { ...page, trees: page.trees.slice(1) };
+            const first = page.trees[0];
+            if (input.cursor === "tail") {
+              first.replacements = first.replacements.slice(1);
+              return { ...page, trees: [first], cursor: "remaining" };
+            }
+            first.replacements = first.replacements.slice(0, 1);
+            return { ...page, trees: [first], cursor: "tail" };
+          }
           case "treeChoices":
             return structuredClone({ choices: fixture.choices });
           case "linkExistingTree":

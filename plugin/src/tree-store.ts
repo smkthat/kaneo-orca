@@ -22,6 +22,7 @@ export type TreeIndex = {
   generation: string
   groups: Record<string, TreeGroup>
   removed: Record<string, true>
+  origins: Record<string, string>
   sources: Record<string, string>
   labels: Record<string, string>
 }
@@ -36,7 +37,7 @@ const partKey = (account: string, generation: string, i: number) => rootKey(acco
 /** Only a published manifest can make a revision visible. Reject missing or damaged parts. */
 export async function loadIndex(storage: Storage, account: string): Promise<TreeIndex> {
   const pointer = await storage.get(rootKey(account))
-  if (pointer === null) return { version: 1, generation: '', groups: {}, removed: {}, sources: {}, labels: {} }
+  if (pointer === null) return { version: 1, generation: '', groups: {}, removed: {}, origins: {}, sources: {}, labels: {} }
   try {
     if (typeof pointer !== 'object' || Array.isArray(pointer)) throw new Error()
     const { generation, parts, checksum } = pointer
@@ -52,7 +53,7 @@ export async function loadIndex(storage: Storage, account: string): Promise<Tree
     const bytes = inflateRawSync(Buffer.from(encoded, 'base64'), { maxOutputLength: maxInflated })
     const data = JSON.parse(bytes.toString()) as TreeIndex
     if (data.version !== 1 || data.generation !== generation ||
-        !data.groups || !data.removed || !data.sources || !data.labels) throw new Error()
+        !data.groups || !data.removed || !data.origins || !data.sources || !data.labels) throw new Error()
     return data
   } catch {
     throw new Error(corrupt)
@@ -89,7 +90,8 @@ export async function saveIndex(storage: Storage, account: string, data: TreeInd
       await storage.set(partKey(account, generation, i), encoded.slice(i * partSize, (i + 1) * partSize))
     }
     signal?.throwIfAborted()
-    await storage.set(root, { generation, parts, checksum: revision(encoded) })
+    // The opaque source keys let other accounts rule out known foreign records without reading tasks.
+    await storage.set(root, { generation, parts, checksum: revision(encoded), sources: Object.keys(data.sources) })
   } catch (error) {
     // A lost reply to the pointer write may mean it committed. Never remove reachable pages.
     const live = await storage.get(root)
