@@ -1,5 +1,5 @@
 // Run in a fresh tab before the panel starts, without a live Orca or Kaneo.
-export function installOrca({ partial = false, rows, workspace = false, pin = "", theme = "dark", manual = "feature/{id}", pattern = "kaneo/{number}" } = {}) {
+export function installOrca({ partial = false, rows, boardTree = false, workspace = false, pin = "", theme = "dark", manual = "feature/{id}", pattern = "kaneo/{number}" } = {}) {
   const project = {
     id: "p",
     name: "Сервис",
@@ -41,7 +41,13 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
   let epoch = 0;
   let selectionEpoch = 0;
   let manualProjectId = "";
-  let match = { kind: "none" };
+  let match = boardTree ? { kind: "confirmed", kaneoId: "p", orcaId: "repo" } : { kind: "none" };
+  const views = JSON.parse(sessionStorage.getItem("views") ?? "{}");
+  const board = (project) => views[project] ??= {
+    revision: "0", query: { text: "", scope: "tasks", mine: false, statuses: [], priorities: [],
+      assigneeIds: [], labelIds: [], due: "any", sort: "priority", quick: "all" },
+    defaultId: "", views: [], recent: [], pinned: [],
+  };
   let revision = 0;
   let treeRevision = 0;
   const edges = [];
@@ -64,6 +70,14 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
     manual: [],
     loaded: [],
     snapshots: 0,
+    views, boardWrites: [], reverseReads: 0,
+    staleBoard() { board("p").revision += "1"; },
+    changeBoard() {
+      const current = board("p");
+      current.pinned = ["t2"];
+      current.revision += "1";
+      emit("boardViews.changed", { projectId: "p", revision: current.revision });
+    },
     conflict() { revision++; },
     preferences,
     lateEvent() {
@@ -126,6 +140,36 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
               webUrl: "https://demo.invalid",
               projectId: project.id,
             };
+          case "boardViews":
+            return structuredClone(board(input.projectId));
+          case "changeBoardViews": {
+            fixture.boardWrites.push(input.change.kind);
+            const current = board(input.projectId);
+            if (input.revision !== current.revision) throw new Error("Выборки изменились.");
+            const change = input.change;
+            const id = change.taskId;
+            const present = current.pinned.includes(id);
+            if (change.kind === "query") current.query = { ...change.query, text: "" };
+            if (change.kind === "favorite") current.pinned = present
+              ? current.pinned.filter(t => t !== id) : [...current.pinned, id];
+            if (change.kind === "visit") current.recent = [id, ...current.recent.filter(t => t !== id)].slice(0, 12);
+            if (change.kind === "create") current.views.push({ ...change, id: "v" + current.revision });
+            if (change.kind === "rename") current.views.find(v => v.id === change.id).name = change.name;
+            if (change.kind === "delete") {
+              current.views = current.views.filter(v => v.id !== change.id);
+              if (change.id === current.defaultId) current.defaultId = "";
+            }
+            if (change.kind === "default") current.defaultId = change.id;
+            current.revision = String(Number(current.revision) + 1);
+            sessionStorage.setItem("views", JSON.stringify(views));
+            emit("boardViews.changed", { projectId: input.projectId, revision: current.revision });
+            return structuredClone(current);
+          }
+          case "linkedTasks":
+            fixture.reverseReads++;
+            return { complete: !fixture.treeWarning, tasks: [
+              { projectId: "p", taskId: "t2" }, { projectId: "q", taskId: "t1" },
+            ] };
           case "workflowPreferences":
             return structuredClone(preferences);
           case "updateWorkflow": {
@@ -145,7 +189,7 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
           }
           case "workspaceContext":
             fixture.snapshots++;
-            return { match, selectionEpoch, manualProjectId, focusEpoch: epoch, revision: String(epoch), complete: true, tree: null };
+            return { match, selectionEpoch, manualProjectId, focusEpoch: epoch, revision: String(epoch), complete: true, tree: boardTree ? { environment: "local", hostId: "local", projectId: "repo", id: "tree" } : null };
           case "workspaceChoice":
             if (input.action === "hide") preferences.dismissed = [{ kaneoId: "q", orcaId: "plan" }];
             fixture.focus(input.action === "confirm" ? "confirmed" : "none");
@@ -168,6 +212,7 @@ export function installOrca({ partial = false, rows, workspace = false, pin = ""
           case "taskRelations":
             return { relations: [] };
           case "detail":
+            if (fixture.deny === input.taskId) throw new Error("Карточка недоступна.");
             return {
               task: {
                 ...tasks.find((task) => task.id === input.taskId),

@@ -17,6 +17,7 @@ export function TaskList({
   message,
   retry,
   filtered,
+  flat,
 }: {
   rows: TaskRow[];
   allRows: TaskRow[];
@@ -27,11 +28,12 @@ export function TaskList({
   message: string;
   retry?: () => void;
   filtered: boolean;
+  flat: boolean;
 }) {
   const listId = useId();
   const [collapsedColumns, setCollapsedColumns] = useState<Set<string>>(new Set());
   const [expandedTasks, setExpandedTasks] = useState<Set<string>>(new Set());
-  const children = useMemo(() => buildSubtaskChildren(relations), [relations]);
+  const children = useMemo(() => buildSubtaskChildren(filtered || flat ? [] : relations), [relations, filtered, flat]);
   const completedColumns = useMemo(
     () => new Set(groups.filter(({ isFinal }) => isFinal).map(({ id }) => id)),
     [groups],
@@ -65,6 +67,9 @@ export function TaskList({
     });
   }
 
+  const sections = flat && rows.length
+    ? [{ id: "sorted", name: "Задачи", icon: null, isFinal: false, position: 0 }]
+    : groups;
   return (
     <aside
       aria-label="Список задач"
@@ -75,8 +80,8 @@ export function TaskList({
           <Status retry={retry}>{message}</Status>
         </div>
       )}
-      {groups.map((column, index) => {
-        const tasks = rowsByColumn.get(column.id) ?? [];
+      {sections.map((column, index) => {
+        const tasks = flat ? rows : rowsByColumn.get(column.id) ?? [];
         if (filtered && !tasks.length) return null;
 
         const expanded = !collapsedColumns.has(column.id);

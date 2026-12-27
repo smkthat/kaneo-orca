@@ -1,0 +1,177 @@
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { defaultQuery, selectView, startupView, withTree } from "../../../../plugin/src/board-query";
+import type {
+  BoardChange, BoardViews, TreeRef, ViewAction, WorkflowQuery,
+} from "../../../../plugin/src/protocol";
+import { describeError, request } from "../../integration/orca/bridge";
+
+type Session = {
+  projectId: string;
+  current?: BoardViews;
+  queue: Promise<void>;
+  generation: number;
+  editing: boolean;
+  deferred?: boolean;
+};
+
+function empty() {
+  return { activeId: "", query: defaultQuery() };
+}
+
+/** Resolve one reverse index entry for the board. Never query individual cards to build a filter. */
+export function useTreeTasks(projectId: string, tree: TreeRef | null | undefined) {
+  const [tasks, setTasks] = useState<string[] | null>();
+  useLayoutEffect(() => {
+    if (!tree) {
+      setTasks(tree);
+      return;
+    }
+    const target = tree;
+    let pending: AbortController;
+    function load() {
+      pending?.abort();
+      pending = new AbortController();
+      const { signal } = pending;
+      setTasks(undefined);
+      void request("linkedTasks", { tree: target }, { signal })
+        .then(result => {
+          if (signal.aborted) return;
+          setTasks(result.complete
+            ? result.tasks.filter(task => task.projectId === projectId).map(task => task.taskId)
+            : null);
+        })
+        .catch(() => { if (!signal.aborted) setTasks(null); });
+    }
+    load();
+    const subscription = window.orca?.plugin?.on("treeLinks.changed", load);
+    return () => {
+      pending.abort();
+      subscription?.dispose();
+    };
+  }, [projectId, tree]);
+  return tasks;
+}
+
+/** Serialize gestures within this panel. A stale snapshot cancels queued writes, never replays them. */
+export function useBoardViews(projectId: string, tree: string[] | null | undefined, setEditing: (value: boolean) => void) {
+  const session = useRef<Session | null>(null);
+  const [board, setBoard] = useState<BoardViews>();
+  const [selection, setSelection] = useState(empty);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [refresh, setRefresh] = useState(0);
+
+  const read = useCallback(async (state: Session, initial: boolean) => {
+    try {
+      const current = await request("boardViews", { projectId: state.projectId });
+      if (state !== session.current) return;
+      state.current = current;
+      setBoard(current);
+      if (initial) setSelection(startupView(current));
+      else setSelection(old => current.views.some(v => v.id === old.activeId) ? old : { ...old, activeId: "" });
+    } catch (cause) {
+      if (state === session.current) {
+        state.current = undefined;
+        setBoard(undefined);
+        setError(describeError(cause, "Не удалось прочитать выборки."));
+      }
+    } finally {
+      if (state === session.current) setLoading(false);
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    setBoard(undefined);
+    setError("");
+    setEditing(false);
+    setSelection(empty());
+    setLoading(!!projectId);
+    if (!projectId) return;
+    const state: Session = { projectId, queue: Promise.resolve(), generation: 0, editing: false };
+    session.current = state;
+    state.queue = read(state, true);
+    const subscription = window.orca?.plugin?.on("boardViews.changed", event => {
+      if (event.projectId !== projectId) return;
+      state.queue = state.queue.then(async () => {
+        if (state !== session.current || event.revision === state.current?.revision) return;
+        if (state.editing) {
+          state.deferred = true;
+          return;
+        }
+        await read(state, false);
+      });
+    });
+    return () => {
+      session.current = null;
+      subscription?.dispose();
+    };
+  }, [projectId, refresh, read, setEditing]);
+
+  const save = useCallback((change: BoardChange) => {
+    const state = session.current;
+    if (!state) return Promise.resolve(false);
+    const generation = state.generation;
+    const result = state.queue.then(async () => {
+      if (state !== session.current || !state.current || generation !== state.generation) return false;
+      try {
+        const updated = await request("changeBoardViews", {
+          projectId: state.projectId, revision: state.current.revision, change,
+        });
+        if (state !== session.current) return false;
+        state.current = updated;
+        setBoard(updated);
+        setError("");
+        if (change.kind === "create") {
+          const activeId = updated.views.at(-1)?.id ?? "";
+          setSelection(old => ({ ...old, activeId }));
+        } else if (change.kind === "delete") {
+          setSelection(old => old.activeId === change.id ? { ...old, activeId: "" } : old);
+        }
+        return true;
+      } catch (cause) {
+        if (state !== session.current) return false;
+        state.generation++;
+        setError(describeError(cause, "Не удалось сохранить выбор."));
+        await read(state, false);
+        return false;
+      }
+    });
+    state.queue = result.then(() => {});
+    return result;
+  }, [read]);
+
+  const query = withTree(selection.query, tree);
+  useLayoutEffect(() => {
+    if (query !== selection.query) setSelection({ ...selection, query });
+  }, [query, selection]);
+
+  function choose(next: ReturnType<typeof empty>) {
+    const normalized = withTree(next.query, tree);
+    setSelection({ ...next, query: normalized });
+    // Search text is persisted only inside a named view.
+    if (board && JSON.stringify({ ...normalized, text: "" }) !== JSON.stringify({ ...query, text: "" })) {
+      void save({ kind: "query", query: normalized });
+    }
+  }
+
+  return {
+    board, query, loading, error, activeId: selection.activeId,
+    retry: () => setRefresh(n => n + 1),
+    onEditing: useCallback((open: boolean) => {
+      const state = session.current;
+      if (state) {
+        state.editing = open;
+        if (!open && state.deferred) {
+          state.deferred = false;
+          state.queue = state.queue.then(() => read(state, false));
+        }
+      }
+      setEditing(open);
+    }, [setEditing, read]),
+    onManage: (change: ViewAction) => save(change),
+    onQuery: (next: WorkflowQuery) => choose({ query: next, activeId: "" }),
+    onView: (id: string) => { if (board) choose(selectView(board, selection.activeId, id)); },
+    favorite: (taskId: string) => void save({ kind: "favorite", taskId }),
+    visit: useCallback((taskId: string) => { void save({ kind: "visit", taskId }); }, [save]),
+  };
+}

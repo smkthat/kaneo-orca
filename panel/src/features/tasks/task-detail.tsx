@@ -40,7 +40,10 @@ export function TaskDetail({
   rows,
   onEditing,
   onOpenTask,
+  favorite,
+  onFavorite,
   onLoaded,
+  onVisit,
   mobileOpen,
   focusHeading = false,
   openingLinkedTask = false,
@@ -54,7 +57,10 @@ export function TaskDetail({
   rows: TaskRow[];
   onEditing: (active: boolean) => void;
   onOpenTask: (projectId: string, taskId: string) => boolean;
+  favorite: boolean;
+  onFavorite?: () => void;
   onLoaded: (task: TaskCard) => void;
+  onVisit?: () => void;
   mobileOpen: boolean;
   focusHeading?: boolean;
   openingLinkedTask?: boolean;
@@ -112,6 +118,11 @@ export function TaskDetail({
     };
   }, [taskId, projectId, attempt, onLoaded]);
 
+  // A row click can select the card already shown by the desktop preview.
+  useEffect(() => {
+    if (task && task.id === taskId && !openingLinkedTask) onVisit?.();
+  }, [task, taskId, openingLinkedTask, onVisit]);
+
   useEffect(() => {
     if (action) formArea.current?.focus();
   }, [action]);
@@ -160,6 +171,8 @@ export function TaskDetail({
   return (
     <section aria-label="Карточка задачи" className="task-detail panel-scroll min-w-0">
       <TaskHeader
+        favorite={favorite}
+        onFavorite={onFavorite}
         task={openingLinkedTask ? undefined : task}
         project={project}
         rows={rows}

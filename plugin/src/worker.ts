@@ -15,6 +15,7 @@ import { validRef } from './git-ref.ts'
 import { taskMessage } from './task-message.ts'
 import { registerTreeWorkflow } from './tree-workflow.ts'
 import { revision } from './workflow-preferences.ts'
+import { readViews } from './board-views.ts'
 import { createBoardPages } from './board-pages.ts'
 import * as hostCli from './chat.ts'
 import type { MessageContext, PanelState } from './protocol.ts'
@@ -97,6 +98,21 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
     signal.throwIfAborted()
     return { config, project, signal }
   }
+
+  async function projectViews(id: unknown, request: AbortSignal) {
+    const { config, project, signal } = await readProject(id, request)
+    const result = await readViews(orca.storage, accountScope(config), scope(config), project.id)
+    signal.throwIfAborted()
+    return result
+  }
+
+  orca.panels.handle('boardViews', async (input, { signal }) => (await projectViews(input?.projectId, signal)).current)
+  orca.panels.handle('changeBoardViews', (input, { signal }) => change(async () => {
+    const views = await projectViews(input?.projectId, signal)
+    const saved = await views.update(input.revision, input.change)
+    orca.panels.post('boardViews.changed', { projectId: input.projectId, revision: saved.revision })
+    return saved
+  }))
 
   async function verifyTask(config: Connection, input: MessageContext & { projectId: string; taskId: string }) {
     const project = await findProject(config, requiredText(input?.projectId, 'Проект Kaneo'))

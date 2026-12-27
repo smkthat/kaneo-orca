@@ -16,7 +16,7 @@ export function taskKey(task: Task, project: Project) {
 /** Map only fields shared by board rows and cards. */
 function row(task: Task, project: Project, userId: string): TaskRow {
   return {
-    id: task.id, key: taskKey(task, project),
+    id: task.id, key: taskKey(task, project), number: task.number, assigneeId: task.assigneeId,
     title: task.title, status: task.status, statusName: task.statusName || task.status,
     priority: task.priority, assignee: task.assigneeName || '', mine: task.assigneeId === userId,
     labels: task.labels, isSubtask: task.isSubtask, bucket: task.bucket, assigned: Boolean(task.assigneeId),
@@ -75,7 +75,7 @@ export function createTaskReader() {
       ...row(task, project, ctx.userId), ...(assigneeImage ? { assigneeImage } : {}),
       statusName: display?.names.get(task.status) ?? task.statusName ?? task.status,
       ...(task.labelsUnavailable ? { labelsUnavailable: true } : {}),
-      number: task.number, description: task.description ?? '',
+      description: task.description ?? '',
       url: taskWebUrl(ctx.webUrl, project.workspaceId, project.id, task.id)
     }
   }

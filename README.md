@@ -2,9 +2,9 @@
 title: "Kaneo for Orca"
 description: "Install the panel, browse Kaneo tasks and send instructions to an Orca agent."
 status: draft
-version: "0.12.0"
+version: "0.13.0"
 date: "2026-12-27"
-reason: "Document local worktree links, primary tasks, recovery and migration from 0.3.0."
+reason: "Explain saved views, favorites, recent visits and active worktree filters."
 tags: [orca, kaneo, reference]
 ---
 
@@ -102,6 +102,35 @@ Select the task key in the header to switch tasks. Use **…** to copy the
 key, title or Markdown. The arrow opens the task in Kaneo. If some requests
 fail, the panel still shows the data it can load. On servers without
 project-wide task relations, the list stays flat.
+
+### Filters and saved views
+
+Choose **Задачи**, **Бэклог** or **Все**. Open **Фильтры** to filter by
+status, assignee, priority, label and due date. A task can match any
+selected value within a field and must match all selected fields.
+Deadlines use local dates. Completed and archived tasks never count as
+overdue. The default order uses priority within each column. Sort the
+whole list by due date or task number instead if needed.
+
+Use one quick filter at a time. Star a card to add it to **Избранное**.
+**Недавние** lists the last 12 distinct cards you successfully opened
+yourself, newest first. **С этим деревом** shows confirmed links to the
+active local worktree. The panel disables this filter if it cannot verify
+the tree or the tree belongs to another project. The cross next to these
+icons clears only the quick filter. You can still open a hidden task
+from another card.
+
+Choose **Сохранить выборку** and enter a name. In **Управление выборками**,
+rename or delete a view, set a default or remove it. On startup the panel
+applies the default view or your last filters and clears search text.
+Selecting an inactive view restores all conditions, including search text
+and the quick filter. Clicking the active view or its cross resets all
+conditions.
+
+The plugin stores views, favorites and history locally for each server,
+account and project. Check the filter panel for unavailable values.
+If another panel changed the settings first, check the latest values
+before saving again.
 
 ## Link projects
 

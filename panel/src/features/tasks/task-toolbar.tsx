@@ -16,11 +16,12 @@ import type { ProjectRef } from "../../../../plugin/src/protocol";
 import { IconButton, projectGroups } from "../../app/controls";
 import { segmentedGroupClass, segmentedItemClass } from "../../app/segmented-control";
 
-export type TaskScope = "tasks" | "backlog";
+export type TaskScope = "tasks" | "backlog" | "all";
 
 const scopes = [
   { id: "tasks", label: "Задачи" },
   { id: "backlog", label: "Бэклог" },
+  { id: "all", label: "Все" },
 ] as const;
 
 function ProjectIcon({ name }: { name?: string | null }) {
@@ -151,6 +152,7 @@ export function TaskToolbar({
               aria-pressed={scope === id}
               className={cn(
                 segmentedItemClass,
+                "@max-[23rem]/task-pane:px-1",
                 scope === id ? "bg-accent text-foreground shadow-xs/5" : undefined,
               )}
               onClick={() => onScope(id)}

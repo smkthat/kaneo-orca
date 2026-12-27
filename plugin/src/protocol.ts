@@ -22,6 +22,9 @@ export type TaskRow = {
   priority: string
   assignee: string
   mine: boolean
+  number?: number | null
+  assigneeId?: string | null
+  labelsUnavailable?: boolean
   labels: string[]
   bucket?: 'tasks' | 'backlog'
   isSubtask?: boolean
@@ -32,7 +35,29 @@ export type TaskRow = {
   labelDetails?: TaskLabel[]
 }
 
-export type TaskCard = TaskRow & { description: string; url: string; number?: number | null; labelsUnavailable?: boolean }
+export type TaskCard = TaskRow & { description: string; url: string }
+export type WorkflowQuery = {
+  text: string
+  scope: 'tasks' | 'backlog' | 'all'
+  mine: boolean
+  statuses: string[]
+  assigneeIds: string[]
+  priorities: string[]
+  labelIds: string[]
+  due: 'any' | 'overdue' | 'today' | 'tomorrow' | 'next7days' | 'none'
+  sort: 'priority' | 'dueDate' | 'number'
+  quick: 'all' | 'pinned' | 'recent' | 'activeTree'
+}
+export type SavedView = { id: string; name: string; query: WorkflowQuery }
+export type ViewAction =
+  | { kind: 'create'; name: string; query: WorkflowQuery }
+  | { kind: 'rename'; id: string; name: string }
+  | { kind: 'delete'; id: string }
+  | { kind: 'default'; id: string }
+export type BoardChange = ViewAction | { kind: 'query'; query: WorkflowQuery } | { kind: 'favorite' | 'visit'; taskId: string }
+export type BoardViews = {
+  revision: string; query: WorkflowQuery; views: SavedView[]; defaultId: string; pinned: string[]; recent: string[]
+}
 export type ActivityEntry = {
   id: string
   type: string
@@ -105,10 +130,13 @@ type LinkEdit = TaskSelection & { revision: string; edgeId: string }
 
 declare module 'orca' {
   interface PluginPanelEvents {
+    'boardViews.changed': { projectId: string; revision: string }
     'treeLinks.changed': Record<string, never>
     'workflow.changed': { focusEpoch: number }
   }
   interface PluginRequests {
+    boardViews: { input: Selection; output: BoardViews }
+    changeBoardViews: { input: Selection & { revision: string; change: BoardChange }; output: BoardViews }
     workspaceContext: { output: FocusSnapshot }
     workspaceChoice: { input: WorkspaceChoice; output: LinkCatalog }
     workflowPreferences: { output: WorkflowPreferences }

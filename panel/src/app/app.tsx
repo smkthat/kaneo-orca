@@ -15,7 +15,11 @@ import { Settings } from "../features/settings/settings";
 import type { ProjectCatalog } from "../features/settings/project-links";
 import { TaskDetail } from "../features/tasks/task-detail";
 import { TaskList } from "../features/tasks/task-list";
-import { TaskToolbar, type TaskScope } from "../features/tasks/task-toolbar";
+import { refreshTask } from "../../../plugin/src/board-query";
+import { filterTasks } from "../features/tasks/task-filters";
+import { TaskFilterControls } from "../features/tasks/task-filter-controls";
+import { useBoardViews, useTreeTasks } from "../features/tasks/use-board-views";
+import { TaskToolbar } from "../features/tasks/task-toolbar";
 import { describeError, request } from "../integration/orca/bridge";
 import { useTheme } from "../theme/theme";
 import { Status } from "./controls";
@@ -158,9 +162,8 @@ function TaskDesk({
   const [columns, setColumns] = useState<TaskColumn[]>([]);
   const [includeSubtasks, setIncludeSubtasks] = useState(true);
   const [relations, setRelations] = useState<TaskRelation[]>([]);
-  const [scope, setScope] = useState<TaskScope>("tasks");
-  const [query, setQuery] = useState("");
-  const [mine, setMine] = useState(false);
+  const [viewEditing, setViewEditing] = useState(false);
+  const [visitId, setVisitId] = useState("");
   const [selected, setSelected] = useState("");
   const [mobileDetail, setMobileDetail] = useState(false);
   const [detailDismissed, setDetailDismissed] = useState(false);
@@ -184,6 +187,7 @@ function TaskDesk({
     setRelationWarning("");
     setNotice(message);
     setFailed(undefined);
+    setVisitId("");
     setRows([]);
     setColumns([]);
     setRelations([]);
@@ -204,8 +208,6 @@ function TaskDesk({
     signal.throwIfAborted();
     start("");
     setProjectId(id);
-    setQuery("");
-    setMine(false);
     setIncludeSubtasks(board.includeSubtasks !== false);
     setRows(board.tasks);
     setColumns(board.columns);
@@ -217,8 +219,12 @@ function TaskDesk({
   const [editing, setEditing] = useState(false);
   const pendingAction = usePendingActions();
   const navigation = useWorkspaceNavigation(
-    catalog.projects, projectId, busy || editing || settingsOpen || pendingAction, follow,
+    catalog.projects, projectId, busy || editing || viewEditing || settingsOpen || pendingAction, follow,
   );
+
+  const treeTasks = useTreeTasks(projectId, navigation.tree);
+  const views = useBoardViews(projectId, treeTasks, setViewEditing);
+  const { query, board, visit } = views;
 
   async function loadTasks(id: string, manual: boolean, linkedTaskId?: string) {
     if (manual) navigation.manual();
@@ -250,7 +256,7 @@ function TaskDesk({
       setNotice("");
       if (linkedTaskId && openingLink.current === linkedTaskId) {
         setHeadingFocusId(linkedTaskId);
-        showTask(linkedTaskId, tasks);
+        showTask(linkedTaskId);
       }
     } catch (error) {
       if (current !== version.current) return;
@@ -306,86 +312,56 @@ function TaskDesk({
     };
   }, []);
 
+  const recordVisit = useCallback(() => {
+    if (!visitId) return;
+    setVisitId("");
+    visit(visitId);
+  }, [visit, visitId]);
+
   const refreshRow = useCallback(
     (fresh: TaskCard) => {
-      // Перемещение в другую колонку не должно переключить открытую карточку на соседнюю.
-      setSelected((id) => id || fresh.id);
-      setRows((current) => {
-        const row = current.find((item) => item.id === fresh.id);
-        if (!row) return current;
-        if (
-          row.status === fresh.status &&
-          row.key === fresh.key &&
-          row.title === fresh.title &&
-          row.priority === fresh.priority &&
-          row.dueDate === fresh.dueDate &&
-          row.mine === fresh.mine &&
-          row.assignee === fresh.assignee
-        )
-          return current;
-        const {
-          key,
-          title,
-          status,
-          statusName,
-          bucket,
-          priority,
-          dueDate,
-          mine,
-          assignee,
-          assigned,
-          assigneeImage,
-        } = fresh;
-        const knownStatus = [...columns, ...backlog].some((column) => column.id === status);
-        const next = {
-          ...row,
-          key,
-          title,
-          priority,
-          dueDate,
-          mine,
-          assignee,
-          assigned,
-          assigneeImage,
-          ...(knownStatus ? { status, statusName, bucket } : {}),
-        };
-        return current.map((item) => (item.id === fresh.id ? next : item));
-      });
+      setSelected(id => id || fresh.id);
+      setRows(current => current.map(row =>
+        row.id === fresh.id ? refreshTask(row, fresh, [...columns, ...backlog]) : row
+      ));
     },
     [columns],
   );
 
-  function showTask(id: string, entries: TaskRow[]) {
-    const bucket = entries.find((task) => task.id === id)?.bucket;
-    if (bucket) setScope(bucket);
+  function showTask(id: string) {
+    setVisitId(id);
     setSelected(id);
     setMobileDetail(true);
     setDetailDismissed(false);
   }
 
+  function clearSelection() {
+    setVisitId("");
+    setSelected("");
+    setMobileDetail(false);
+    setDetailDismissed(false);
+  }
+
   function openLinkedTask(nextProject: string, id: string) {
     if (navigation.pinned && nextProject !== projectId) return false;
-    setQuery("");
-    setMine(false);
     if (nextProject !== projectId) void loadTasks(nextProject, true, id);
     else {
       setHeadingFocusId(id);
-      showTask(id, rows);
+      showTask(id);
     }
     return true;
   }
 
-  const search = query.trim().toLocaleLowerCase();
-  const filtered = Boolean(search || mine);
-  const matching = filtered
-    ? rows.filter(
-        (task) =>
-          (!mine || task.mine) &&
-          (task.key + " " + task.title).toLocaleLowerCase().includes(search),
-      )
-    : rows;
-  const scoped = matching.filter((task) => task.bucket === scope);
-  const visible = filtered || includeSubtasks ? scoped : topLevelRows(scoped, relations);
+  const { scope, text, mine } = query;
+  const filtered = Boolean(text.trim() || mine || query.statuses.length || query.priorities.length ||
+    query.labelIds.length || query.assigneeIds.length || query.due !== "any" || query.quick !== "all");
+  const flat = query.quick === "recent" || query.sort !== "priority";
+  const waiting = views.loading || (query.quick === "activeTree" && treeTasks === undefined);
+  const matching = waiting ? [] : filterTasks(rows, query, {
+    columns: [...columns, ...backlog], pinned: board?.pinned ?? [], recent: board?.recent ?? [],
+    activeTree: treeTasks ?? null,
+  });
+  const visible = filtered || flat || includeSubtasks ? matching : topLevelRows(matching, relations);
   const task = selected
     ? rows.find((task) => task.id === selected)
     : !mobile
@@ -394,7 +370,8 @@ function TaskDesk({
   const taskId = detailDismissed ? "" : selected || task?.id || "";
   const detailOpen = openingLinkedTask || (mobileDetail && !!taskId);
   const message = [
-    notice || (filtered && !visible.length ? "По этому фильтру задач не найдено." : ""),
+    views.error,
+    notice || (waiting ? "Загрузка выборки…" : filtered && !visible.length ? "По этому фильтру задач не найдено." : ""),
     catalog.warning,
     relationWarning,
   ]
@@ -406,7 +383,8 @@ function TaskDesk({
       : failed
         ? () => loadTasks(failed.projectId, failed.manual, failed.taskId)
         : undefined;
-  const groups = scope === "backlog" ? (busy || failed ? [] : backlog) : columns;
+  const groups = busy || failed ? [] : scope === "backlog" ? backlog :
+    scope === "all" ? [...columns, ...backlog] : columns;
 
   return (
     <div ref={desk} className="task-desk min-h-0 w-full" data-detail-open={detailOpen}>
@@ -414,51 +392,61 @@ function TaskDesk({
         <TaskToolbar
           projects={catalog.projects}
           projectId={projectId}
-          busy={busy}
+          busy={busy || views.loading}
           scope={scope}
-          query={query}
+          query={text}
           onQuery={(value) => {
-            setSelected("");
-            setQuery(value);
+            clearSelection();
+            views.onQuery({ ...query, text: value });
           }}
           mine={mine}
           onMine={() => {
-            setSelected("");
-            setMine(!mine);
+            clearSelection();
+            views.onQuery({ ...query, mine: !mine });
           }}
           count={visible.length}
-          onProject={(id) => {
-            setQuery("");
-            setMine(false);
-            void loadTasks(id, true);
-          }}
+          onProject={id => void loadTasks(id, true)}
           pinned={navigation.pinned}
           canPin={navigation.canPin}
           onPin={navigation.togglePin}
           onRefresh={refresh}
           onSettings={onSettings}
-          onScope={(next) => {
-            setScope(next);
-            setSelected("");
-            setMobileDetail(false);
-            setDetailDismissed(false);
+          onScope={next => {
+            clearSelection();
+            views.onQuery({ ...query, scope: next });
           }}
+        />
+        <TaskFilterControls
+          key={"filters:" + projectId}
+          rows={rows}
+          columns={[...columns, ...backlog]}
+          query={query}
+          activeId={views.activeId}
+          defaultId={board?.defaultId ?? ""}
+          views={board?.views ?? []}
+          treeAvailable={!!treeTasks}
+          disabled={!board || busy || !!failed}
+          onQuery={next => { clearSelection(); views.onQuery(next); }}
+          onView={id => { clearSelection(); views.onView(id); }}
+          onManage={views.onManage}
+          onEditing={views.onEditing}
         />
         {navigation.banner}
         <TaskList
           key={projectId}
           groups={groups}
           relations={relations}
-          allRows={matching}
+          allRows={rows}
+          flat={flat}
           rows={visible}
           message={message}
-          retry={retry}
+          retry={retry ?? (!board && views.error ? views.retry : undefined)}
           filtered={filtered}
           selected={selected || taskId}
           onSelect={(id, trigger) => {
             rowTrigger.current = trigger ?? null;
             setHeadingFocusId("");
-            showTask(id, rows);
+            showTask(id);
           }}
         />
         <PanelFooter appearance={appearance} account={account} />
@@ -473,11 +461,15 @@ function TaskDesk({
         columns={[...columns, ...backlog]}
         onEditing={setEditing}
         onOpenTask={openLinkedTask}
+        favorite={board?.pinned.includes(taskId) ?? false}
+        onFavorite={board ? () => views.favorite(taskId) : undefined}
         onLoaded={refreshRow}
+        onVisit={visitId === taskId ? recordVisit : undefined}
         focusHeading={Boolean(taskId && headingFocusId === taskId)}
         openingLinkedTask={openingLinkedTask}
         mobileOpen={mobile && detailOpen}
         onBack={() => {
+          setVisitId("");
           openingLink.current = "";
           setOpeningLinkedTask(false);
           setMobileDetail(false);
