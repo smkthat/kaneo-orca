@@ -2,9 +2,9 @@
 title: "Kaneo for Orca"
 description: "Install the panel, browse Kaneo tasks and send instructions to an Orca agent."
 status: draft
-version: "0.17.0"
+version: "0.18.0"
 date: "2026-12-27"
-reason: "Explain how to check pending worktrees before rollback and search with unclassified links."
+reason: "Cover inaccessible tasks, concurrent creation and restored legacy links during rollback."
 tags: [orca, kaneo, reference]
 ---
 
@@ -82,20 +82,29 @@ the status item and the two
   `orca plugin enable local.kaneo --json` and review any approval prompt.
   Run `orca plugin list --json` again to verify the version and enabled state.
 
-**Before rolling back to 0.3.0**, [check each pending creation](#create-a-worktree)
-in the candidate. Verify the worktree and any agent launch in Orca before
-clearing the warning. Version 0.3.0 cannot read the recovery record or block
-a duplicate attempt. If the candidate cannot start, inspect worktrees and
-agent sessions directly in Orca. Do not retry creation or launch another
-agent while the previous outcome is unknown.
+**Before rolling back to 0.3.0**, stop creating worktrees and launching
+agents in every panel. Close the other panels, let in-flight requests
+finish and keep creation paused throughout the rollback. Version 0.3.0
+cannot read the recovery record or block a duplicate attempt.
 
-To roll back, disable the candidate with
-`orca plugin disable local.kaneo --json`. Restore the saved folder
-at the same path, repeat the update and enable steps, and verify the old
-version. Keep plugin storage intact. The original 0.3.0 worktree records
-remain available, but 0.3.0 cannot show new views or worktree links saved
-only by the candidate. After upgrading again, refresh each source board
-to [import older links](#manage-worktree-links).
+1. [Check each pending creation](#create-a-worktree) in the remaining
+   panel. Verify the worktree and any agent launch directly in Orca before
+   clearing a warning. If a task is unavailable, restore access to its
+   project and reopen the task. If that is impossible or the candidate
+   cannot start, inspect worktrees and agent sessions in Orca and record
+   the outcomes privately outside the plugin.
+2. Disable the candidate with `orca plugin disable local.kaneo --json`.
+   Check for any late results in Orca before restoring the old version.
+   If an outcome is still unknown, keep creation and agent launches paused
+   for that task. Do not retry until you can verify the outcome.
+3. Restore the saved folder at the same path, repeat the update and enable
+   steps, and verify the old version. Keep plugin storage intact.
+
+Version 0.3.0 reads the original worktree records. Links removed in 0.4.0
+can reappear, and new views and links saved only by the candidate are
+unavailable. Check the tree and destination before using an old link.
+Upgrading again with storage intact restores the candidate's changes.
+Refresh each source board to [import older links](#manage-worktree-links).
 
 ## Connect to Kaneo
 
@@ -331,10 +340,11 @@ saved links. Each task is checked again when opened.
   If the primary task is unavailable, use **Связанные задачи** to check
   the remaining links and choose a new primary. Links to inaccessible
   projects stay hidden. During a partial import you can still open known
-  links. Refresh the source board to import older links. If only unidentified
-  records remain and no link is known for this tree, you can search manually
-  after the linked project loads. The warning stays visible because other
-  links may still exist.
+  links. Refresh the source board to import older links. If no link is known
+  for this tree, a successful import of the linked project allows manual
+  search even with unidentified records or an incomplete import elsewhere.
+  The warning remains because other links may exist. Check any pending
+  creation for this tree first.
 
 Use **Вернуться к доске** to return to the same selection, filters and open
 form. When the same task already has an open form, **Вернуться к открытой

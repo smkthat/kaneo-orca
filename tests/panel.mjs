@@ -1014,13 +1014,43 @@ async function checkReadRecovery(browser) {
     saved.p.query.mine = true;
     sessionStorage.setItem("views", JSON.stringify(saved));
   });
-  await page.reload();
-  await error.waitFor();
-  await page.evaluate(() => { window.fixture.failViews = false; });
-  await openTask(page, "Проверить сборку");
-  await page.waitForFunction(() => window.fixture.views.p.recent[0] === "t1");
-  await error.waitFor({ state: "hidden" });
-  assert.equal(await mine.getAttribute("aria-pressed"), "true");
+  for (const recovery of ["visit", "retry"]) {
+    await page.reload();
+    await error.waitFor();
+    await page.evaluate(() => { window.fixture.failViews = false; });
+    await button(page, "Поиск задач").click();
+    await search.fill("APP-1");
+    if (recovery === "visit") {
+      await openTask(page, "Проверить сборку");
+      await page.waitForFunction(() => window.fixture.views.p.recent[0] === "t1");
+    } else await button(page, "Повторить").click();
+    await error.waitFor({ state: "hidden" });
+    assert.equal(await mine.getAttribute("aria-pressed"), "true");
+    assert.equal(await search.inputValue(), "APP-1");
+  }
+  await page.close();
+}
+
+async function checkAcceptedWhileInSettings(browser) {
+  const page = await browser.newPage({ viewport: { width: 1180, height: 900 }, reducedMotion: "reduce" });
+  page.setDefaultTimeout(5000);
+  await page.route("**/*", servePanel);
+  await page.addInitScript(installOrca, { workspace: true, pin: "p" });
+  await page.goto(origin);
+  await button(page, "Настройки").waitFor();
+  await page.evaluate(() => {
+    window.fixture.delayAcceptance = true;
+    window.fixture.showNavigation("card");
+  });
+  await page.waitForFunction(() => !!window.fixture.accept);
+  await button(page, "Настройки").click();
+  await button(page, "К задачам").waitFor();
+  await page.evaluate(() => window.fixture.accept());
+  const overlay = page.getByRole("region", { name: "Задачи активного дерева" });
+  assert.equal(await overlay.count(), 0);
+  await button(page, "К задачам").click();
+  await overlay.getByRole("heading", { name: "Согласовать план" }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.fixture.navigations), ["1"]);
   await page.close();
 }
 
@@ -1255,6 +1285,7 @@ async function checkActiveNavigation(browser, width, theme) {
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
   await checkReadRecovery(browser);
+  await checkAcceptedWhileInSettings(browser);
   for (const width of [320, 390, 1100, 1180]) {
     for (const theme of ["light", "dark"]) await checkActiveNavigation(browser, width, theme);
   }

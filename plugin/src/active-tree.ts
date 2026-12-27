@@ -208,7 +208,7 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
         if (current.mode !== 'search') throw new Error(stale)
         attach(data, input, current.tree, current.branch)
         labelTask(data, input, key)
-        return current.tree
+        return { relabeled: input, linked: current.tree }
       }
       const edge = findLinks(data, input).find(link => link.tree && sameTree(link.tree, current.tree))
       if (!edge || current.mode !== 'list') throw new Error(stale)

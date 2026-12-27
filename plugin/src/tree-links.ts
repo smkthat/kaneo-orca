@@ -177,13 +177,8 @@ export function findLinks(data: TreeIndex, task: TaskSelection): TreeLink[] {
 
 /** A 0.3.0 write after rollback can change an existing key without adding a new one. */
 export async function legacyCovered(storage: Storage, account: string, data: TreeIndex, source?: string) {
-  return await legacyCoverage(storage, account, data, source) === 'complete'
-}
-
-/** An unclassified source may belong to another account. Never count it as a verified absence. */
-export async function legacyCoverage(storage: Storage, account: string, data: TreeIndex, source?: string) {
   const keys = await storage.keys()
-  if (!source && Object.values(data.groups).some(group => !group.tree)) return 'incomplete'
+  if (!source && Object.values(data.groups).some(group => !group.tree)) return false
   const unknown = new Set(keys.filter(key => key.startsWith('trees-') && !Object.hasOwn(data.sources, key)))
   if (!source && unknown.size) {
     for (const root of keys.filter(key => /^links-v1-[a-f0-9]{64}$/.test(key))) {
@@ -192,20 +187,21 @@ export async function legacyCoverage(storage: Storage, account: string, data: Tr
       if (!owner || typeof owner !== 'object' || Array.isArray(owner) || !Array.isArray(owner.sources)) continue
       for (const key of owner.sources) if (typeof key === 'string') unknown.delete(key)
     }
+    if (unknown.size) return false
   }
   for (const key of keys) {
     if (source ? source !== key : !Object.hasOwn(data.sources, key)) continue
-    if (!data.sources[key]) return 'incomplete'
+    if (!data.sources[key]) return false
     const { records, valid } = await savedTrees(storage, key)
-    if (!valid || revision(records) !== data.sources[key]) return 'incomplete'
+    if (!valid || revision(records) !== data.sources[key]) return false
   }
-  if (!await currentIndex(storage, account, data)) return 'incomplete'
-  return !source && unknown.size ? 'unknown' : 'complete'
+  return currentIndex(storage, account, data)
 }
 
 /** Intersect hashed keys with the full board. No task or repository lookup per legacy row. */
 export async function migrateBoard(storage: Storage, account: string, projectId: string,
-  tasks: { id: string; key: string }[], data: TreeIndex, read: InventoryReader, signal?: AbortSignal) {
+  tasks: { id: string; key: string }[], data: TreeIndex, read: InventoryReader, signal?: AbortSignal,
+  edited?: ReadonlySet<string>) {
   const keys = new Set(await storage.keys())
   const inventories = new Map<string, Promise<Inventory | null>>()
   const linked = new Set<string>()
@@ -225,11 +221,11 @@ export async function migrateBoard(storage: Storage, account: string, projectId:
   for (const task of tasks) {
     signal?.throwIfAborted()
     const target = { projectId, taskId: task.id }
-    if (linked.has(task.id) && data.labels[taskKey(target)] !== task.key) {
+    const key = treeKey(account, projectId, task.id)
+    if (!edited?.has(key) && linked.has(task.id) && data.labels[taskKey(target)] !== task.key) {
       labelTask(data, target, task.key)
       changed = true
     }
-    const key = treeKey(account, projectId, task.id)
     const previous = pending.get(task.id) ?? []
     const present = keys.has(key)
     if (!present && !previous.length) continue
@@ -266,7 +262,7 @@ export async function migrateBoard(storage: Storage, account: string, projectId:
       }
       changed = true
       insert(data, target, tree, environment, id, branch, 'legacy')
-      labelTask(data, target, task.key)
+      if (!edited?.has(key)) labelTask(data, target, task.key)
     }
     if (!resolved) complete = false
     const coverage = resolved ? fingerprint : ''

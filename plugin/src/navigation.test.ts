@@ -53,6 +53,11 @@ async function setup({ storage = {}, mapped = true, collision = false, hold = fa
     if (path === '/api/project') return Response.json(state.lostProject ? []
       : state.duplicate ? [{ ...project, slug: 'OTHER' }, project]
       : state.secondProject ? [project, { ...project, id: 'q', slug: 'HIDDEN' }] : [project])
+    if (path === '/api/task/tasks/q' && state.secondProject) return Response.json({
+      data: { id: 'q', columns: [], archivedTasks: [], plannedTasks: [
+        { id: 't9', projectId: 'q', title: 'Review', status: 'planned', number: 9, priority: 'high' },
+      ] }, pagination: { page: 1, totalPages: 1 },
+    })
     if (path === '/api/task/tasks/p') {
       const number = state.secondary
       await pause('board')
@@ -216,6 +221,25 @@ test('an unidentified legacy key allows explicit search only after checking the 
   } finally { await app.close() }
 })
 
+test('an unresolved tree in another project allows warned search on a checked board', async () => {
+  const app = await setup({ storage: {
+    [treeKey(account, 'q', 't9')]: [{ id: 'absent', environment: 'local', branch: 'old' }],
+  } })
+  try {
+    app.state.secondProject = true
+    await app.worker.request('projects')
+    await app.worker.request('tasks', { projectId: 'q' })
+    const first = await app.command()
+    assert.equal(first.mode, 'migrate')
+    await app.worker.request('tasks', { projectId: 'p' })
+    const target = await app.worker.request('navigationRefresh', { ...first, intent: 'links' })
+    assert.equal(target.mode, 'search')
+    assert.ok(target.warning)
+    assert.equal((await app.worker.request('linkedTasks', { tree: first.tree })).complete, false)
+    assert.notEqual(app.last()?.icon, 'add')
+  } finally { await app.close() }
+})
+
 test('a pending creation still blocks branch search after a successful import with unknown records', async () => {
   const app = await setup({ storage: {
     'trees-unmigrated': [],
@@ -322,8 +346,8 @@ async function pair(app: Awaited<ReturnType<typeof setup>>) {
   return { focus, connectionId, revision: list.revision }
 }
 
-for (const phase of ['board', 'inventory']) {
-  test('a late ' + phase + ' cannot undo a newer board key in another panel', async () => {
+for (const phase of ['board', 'inventory']) for (const action of ['board', 'manual link']) {
+  test('a late ' + phase + ' cannot undo a newer ' + action + ' key in another panel', async () => {
     const first = await setup()
     let storage: Record<string, JsonValue>
     try {
@@ -339,7 +363,11 @@ for (const phase of ['board', 'inventory']) {
       const older = app.worker.request('tasks', { projectId: 'p' })
       await until(() => !!app.state.release)
       app.state.secondary = 18
-      await app.worker.request('tasks', { projectId: 'p' })
+      if (action === 'board') await app.worker.request('tasks', { projectId: 'p' })
+      else {
+        const { tree, revision } = await app.command()
+        await app.worker.request('linkExistingTree', { projectId: 'p', taskId: 't8', tree, revision })
+      }
       assert.equal(await key(), 'APP-18')
       app.state.release?.()
       await older

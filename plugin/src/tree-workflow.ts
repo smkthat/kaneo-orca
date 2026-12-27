@@ -8,7 +8,7 @@ import type { LinkedWork, TaskSelection, TreeChoice, TreeRef } from './protocol.
 import { creationJournal } from './tree-recovery.ts'
 import { taskKey } from './task-reader.ts'
 import {
-  attach, availability, detach, findLinks, labelTask, legacyCoverage, legacyCovered, loadIndex, migrateBoard,
+  attach, availability, detach, findLinks, labelTask, legacyCovered, loadIndex, migrateBoard,
   promote, reverseLinks, sameTree, saveIndex, treeKey, type Inventory,
 } from './tree-links.ts'
 import { currentIndex, type TreeIndex } from './tree-store.ts'
@@ -94,8 +94,20 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
   }
   const snapshot = (config: C) => serialize(() => loadIndex(storage, account(config)))
 
+  // Protect freshly verified labels only for the lifetime of overlapping board requests.
+  const reading = new Set<Set<string>>()
+  async function withBoardRead<T>(load: (edited: ReadonlySet<string>) => Promise<T>) {
+    const edited = new Set<string>()
+    reading.add(edited)
+    try { return await load(edited) } finally { reading.delete(edited) }
+  }
+  function protect(scope: string, task: TaskSelection) {
+    const key = treeKey(scope, task.projectId, task.taskId)
+    for (const edited of reading) edited.add(key)
+  }
+
   async function importBoard(config: C, projectId: string, tasks: { id: string; key: string }[],
-    signal: AbortSignal, current: () => boolean) {
+    signal: AbortSignal, current: () => boolean, edited: ReadonlySet<string>) {
     const scope = account(config)
     const key = scope + ':' + projectId
     try {
@@ -104,7 +116,7 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
       const attempt = async () => {
         const data = await snapshot(config)
         if (!current()) return false
-        const result = await migrateBoard(storage, scope, projectId, tasks, data, read, signal)
+        const result = await migrateBoard(storage, scope, projectId, tasks, data, read, signal, edited)
         signal.throwIfAborted()
         return serialize(async () => {
           if (!await currentIndex(storage, scope, data)) return null
@@ -142,6 +154,7 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
         attach(data, task, tree, branch, 'created')
         labelTask(data, task, key)
         await saveIndex(storage, scope, data)
+        protect(scope, task)
       })
     } catch {
       await receipt.interrupted(tree.id)
@@ -221,8 +234,9 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     const data = await snapshot(config)
     const result = reverseLinks(data, tree)
     const scope = account(config)
-    const coverage = await journal.matching(scope, undefined, tree) || [...failedImports].some(key => key.startsWith(scope + ':'))
-      ? 'incomplete' : await legacyCoverage(storage, scope, data)
+    const pending = await journal.matching(scope, undefined, tree)
+    const covered = !pending && ![...failedImports].some(key => key.startsWith(scope + ':')) &&
+      await legacyCovered(storage, scope, data)
     let partial = false
     const catalog = await projects(config, false, () => { partial = true }, signal)
     const visible = new Set(catalog.map(p => p.id))
@@ -230,9 +244,11 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     const restricted = tasks.length !== result.tasks.length
     const primary = result.primary && visible.has(result.primary.projectId) ? result.primary : null
     const current = !partial && await currentIndex(storage, scope, data)
-    const complete = current && coverage === 'complete'
-    const canSearch = (projectId: string) => current && coverage === 'unknown' && !restricted &&
-      visible.has(projectId) && checkedBoards.get(scope + ':' + projectId) === boardStamp(config, data)
+    const complete = current && covered
+    // A verified board can be searched manually even if another project has unresolved links.
+    const canSearch = (projectId: string) => current && !complete && !pending && !restricted && visible.has(projectId) &&
+      !failedImports.has(scope + ':' + projectId) && checkedBoards.get(scope + ':' + projectId) === boardStamp(config, data) &&
+      !Object.values(data.groups).some(group => !group.tree && group.tasks.some(task => task.projectId === projectId))
     signal.throwIfAborted()
     // A covered index can still contain links to projects the account can no longer read.
     return { data, covered: complete, restricted, canSearch, links: {
@@ -263,8 +279,9 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
   })
 
   type Edit = TaskSelection & { revision: string }
+  type EditResult = { relabeled: TaskSelection; linked?: TreeRef } | void
   async function edit(task: Edit, request: AbortSignal,
-    apply: (data: TreeIndex, key: string, visible: Set<string>, signal: AbortSignal, config: C) => Promise<TreeRef | void>) {
+    apply: (data: TreeIndex, key: string, visible: Set<string>, signal: AbortSignal, config: C) => Promise<EditResult>) {
     const signal = services.signal(request)
     const config = await connection()
     const data = await snapshot(config)
@@ -273,10 +290,11 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     const { project, visible } = await access(config, task, signal)
     const summary = await services.summary(config, project, task.taskId, signal)
     const key = taskKey(summary, project)
-    const linked = await apply(data, key, visible, signal, config)
+    const result = await apply(data, key, visible, signal, config)
     await serialize(async () => {
       await saveIndex(storage, account(config), data, signal)
-      if (linked) await journal.recover(account(config), task, linked).catch(() => undefined)
+      if (result) protect(account(config), result.relabeled)
+      if (result?.linked) await journal.recover(account(config), task, result.linked).catch(() => undefined)
     })
     notify()
     return readWork(config, task, data, visible, signal)
@@ -289,7 +307,7 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
       if (!choice) throw new Error('Дерево недоступно. Обновите список.')
       attach(data, input, choice.tree, choice.branch)
       labelTask(data, input, key)
-      return choice.tree
+      return { relabeled: input, linked: choice.tree }
     }))
 
   orca.panels.handle('setPrimaryTask', (input, request) => edit(input, request.signal, async data => {
@@ -309,8 +327,9 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
         const { project } = await access(config, next, signal)
         const summary = await services.summary(config, project, next.taskId, signal)
         labelTask(data, next, taskKey(summary, project))
+        return { relabeled: next }
       }
     }))
 
-  return { importBoard, reserve, created, reverse, edit, notify }
+  return { withBoardRead, importBoard, reserve, created, reverse, edit, notify }
 }

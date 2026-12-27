@@ -356,17 +356,19 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli,
       completedBoards.set(pageScope, order)
       return true
     }
-    const board = await taskReader.list(config, project, signal, claim).catch(error => {
-      if (!signal.aborted && claim()) active?.unavailable(project.id)
-      throw error
+    return treeWorkflow.withBoardRead(async edited => {
+      const board = await taskReader.list(config, project, signal, claim).catch(error => {
+        if (!signal.aborted && claim()) active?.unavailable(project.id)
+        throw error
+      })
+      signal.throwIfAborted()
+      if (current()) {
+        active?.checkBoard(project.id, board.tasks)
+        await treeWorkflow.importBoard(config, project.id, board.tasks, signal, current, edited)
+      }
+      signal.throwIfAborted()
+      return boardPages.tasks(pageScope, board)
     })
-    signal.throwIfAborted()
-    if (current()) {
-      active?.checkBoard(project.id, board.tasks)
-      await treeWorkflow.importBoard(config, project.id, board.tasks, signal, current)
-    }
-    signal.throwIfAborted()
-    return boardPages.tasks(pageScope, board)
   })
   orca.panels.handle('taskRelations', async (input, request) => {
     const { config, project, signal } = await readProject(input?.projectId, request.signal)

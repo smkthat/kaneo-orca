@@ -38,7 +38,7 @@ export function App() {
   const [connection, setConnection] = useState<PanelState>();
   const [error, setError] = useState("");
   const [settings, setSettings] = useState<"connection" | "links">();
-  const { offer, close } = useNavigation(connection?.connected && !settings ? connection.connectionId : "");
+  const { offer, close } = useNavigation(connection?.connected ? connection.connectionId : "", !!settings);
   const [editor, setEditor] = useState<TaskSelection>();
   const [revision, setRevision] = useState(0);
   const [linkRevision, setLinkRevision] = useState(0);

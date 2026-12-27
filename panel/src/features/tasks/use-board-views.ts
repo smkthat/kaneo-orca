@@ -13,6 +13,7 @@ type Session = {
   generation: number;
   editing: boolean;
   initialized?: boolean;
+  local?: Partial<Pick<WorkflowQuery, "text" | "mine" | "scope">>;
   deferred?: boolean;
 };
 
@@ -70,7 +71,8 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
     setBoard(current);
     setReadError("");
     if (!state.initialized) {
-      setSelection(startupView(current));
+      const start = startupView(current);
+      setSelection({ ...start, query: { ...start.query, ...state.local } });
       state.initialized = true;
     } else {
       setSelection(old => !old.activeId || current.views.some(v => v.id === old.activeId) ? old : { ...old, activeId: "" });
@@ -177,6 +179,13 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
 
   function choose(next: ReturnType<typeof empty>) {
     const normalized = withTree(next.query, tree);
+    const state = session.current;
+    if (state && !state.initialized) {
+      // The toolbar stays usable during a failed initial read. Keep only the user's edits.
+      for (const field of ["text", "mine", "scope"] as const) {
+        if (normalized[field] !== query[field]) state.local = { ...state.local, [field]: normalized[field] };
+      }
+    }
     setSelection({ ...next, query: normalized });
     // Search text is persisted only inside a named view.
     if (board && JSON.stringify({ ...normalized, text: "" }) !== JSON.stringify({ ...query, text: "" })) {

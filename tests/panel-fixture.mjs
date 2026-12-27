@@ -190,6 +190,7 @@ export function installOrca({ partial = false, rows, failViews = false, delayVie
           case "navigationAccept":
             if (fixture.nextNavigation) throw new Error("Incomplete navigation");
             fixture.navigations.push(input.id);
+            if (fixture.delayAcceptance) await new Promise(resolve => { fixture.accept = resolve; });
             if (fixture.hideOnAccept) {
               fixture.hideOnAccept = false;
               Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
