@@ -21,7 +21,10 @@ async function until(check: () => boolean) {
   assert.ok(check())
 }
 
-async function setup(storage: Record<string, JsonValue> = {}, mapped = true, collision = false, hold = false) {
+/** Mount a synthetic host, optionally hiding one API while retaining the manifest grants. */
+async function setup({ storage = {}, mapped = true, collision = false, hold = false, missingMethod = '' }: {
+  storage?: Record<string, JsonValue>; mapped?: boolean; collision?: boolean; hold?: boolean; missingMethod?: string
+} = {}) {
   const state = {
     opens: 0, denied: 0, deniedTask: 't7', branch: tree.branch, requests: [] as string[],
     hold, lostProject: false, duplicate: false, secondProject: false, release: undefined as (() => void) | undefined,
@@ -60,7 +63,9 @@ async function setup(storage: Record<string, JsonValue> = {}, mapped = true, col
     }
     throw new Error('Unexpected request')
   }
-  const worker = await mountWorker({ default: orca => registerHandlers(orca, {
+  const worker = await mountWorker({ default: orca => registerHandlers({
+    ...orca, host: { ...orca.host, has: method => method !== missingMethod && orca.host.has(method) },
+  }, {
     ...hostCli, localInventory: async () => ({ complete: true, trees: [
       ...(collision ? [{ ...tree, identity: { key: 'other' }, hostId: 'remote', branch: 'feat/APP-42' }] : []),
       { ...tree, identity: { key: 'key' }, branch: state.branch },
@@ -86,6 +91,31 @@ async function setup(storage: Record<string, JsonValue> = {}, mapped = true, col
   } }
 }
 
+test('commands still reach the panel without the status bar API', async () => {
+  const app = await setup({ missingMethod: 'statusBar.update' })
+  try {
+    assert.equal((await app.command()).mode, 'search')
+    assert.equal(app.state.opens, 1)
+    assert.equal(app.host.callsOf('statusBar.update').length, 0)
+  } finally { await app.close() }
+})
+
+test('an incomplete workspace API leaves manual selection available without opening the panel', async () => {
+  const app = await setup({ missingMethod: 'workspace.list' })
+  try {
+    app.state.secondProject = true
+    await app.worker.request('projects')
+    assert.equal((await app.worker.request('workspaceContext')).tree, null)
+    assert.match(String(await app.worker.command('kaneo.primary')), /вручную/)
+    await app.worker.request('selectProject', { projectId: 'q' })
+    assert.equal((await app.worker.request('state')).projectId, 'q')
+    assert.equal((await app.worker.request('workspaceContext')).manualProjectId, 'q')
+    assert.equal(app.host.callsOf('workspace.readContext').length, 0)
+    assert.equal(app.host.callsOf('workspace.list').length, 0)
+    assert.equal(app.state.opens, 0)
+  } finally { await app.close() }
+})
+
 test('resolves a verified empty tree, guards explicit links and rechecks the primary at cold start', async () => {
   const first = await setup()
   let saved: Record<string, JsonValue>
@@ -110,7 +140,7 @@ test('resolves a verified empty tree, guards explicit links and rechecks the pri
     assert.equal(next.entries.find(entry => entry.primary)?.key, 'APP-8')
     saved = first.host.data().storage as Record<string, JsonValue>
   } finally { await first.close() }
-  const reopened = await setup(saved)
+  const reopened = await setup({ storage: saved })
   try {
     await until(() => reopened.last()?.text === 'APP-8 +1')
     assert.deepEqual(reopened.state.requests.filter(path => path.includes('/task/')), ['/api/task/t8'])
@@ -132,7 +162,7 @@ test('resolves a verified empty tree, guards explicit links and rechecks the pri
 
 test('incomplete legacy coverage and an unmapped project cannot claim a verified zero', async () => {
   for (const mapped of [false, true]) {
-    const app = await setup(mapped ? { 'trees-unmigrated': [] } : {}, mapped)
+    const app = await setup({ storage: mapped ? { 'trees-unmigrated': [] } : {}, mapped })
     try {
       const target = await app.command()
       assert.equal(target.mode, mapped ? 'migrate' : 'setup')
@@ -145,7 +175,7 @@ test('incomplete legacy coverage and an unmapped project cannot claim a verified
 })
 
 test('a checkout on the same worktree invalidates confirmation of a branch suggestion', async () => {
-  const app = await setup({}, true, true)
+  const app = await setup({ collision: true })
   try {
     const target = await app.command()
     assert.equal(target.branch, tree.branch)
@@ -228,7 +258,7 @@ test('a later empty catalog invalidates a verified zero and an outstanding cold-
     await pair(app)
     saved = app.host.data().storage as Record<string, JsonValue>
   } finally { await app.close() }
-  const cold = await setup(saved, true, false, true)
+  const cold = await setup({ storage: saved, hold: true })
   try {
     await until(() => !!cold.state.release)
     cold.state.lostProject = true

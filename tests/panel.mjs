@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
@@ -6,6 +7,7 @@ import { installOrca } from "./panel-fixture.mjs";
 
 const origin = "https://panel.invalid";
 const root = new URL("../plugin/ui/", import.meta.url);
+const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const expectedHead = "Kaneo APP-1\nhttps://demo.invalid/task/t1";
 const instruction = "Предложи план";
 const excerpt = "Сверить список";
@@ -1037,6 +1039,7 @@ async function checkActiveNavigation(browser, width, theme) {
   await page.route("**/*", servePanel);
   await page.addInitScript(installOrca, { workspace: true, pin: "p", theme });
   await page.goto(origin);
+  assert.equal(await page.getByTitle("Версия плагина Kaneo для Orca").innerText(), "v" + version);
   const show = mode => page.evaluate(mode => window.fixture.showNavigation(mode), mode);
   const back = button(page, "Вернуться к доске");
   const overlay = page.getByRole("region", { name: "Задачи активного дерева" });
