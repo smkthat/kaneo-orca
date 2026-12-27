@@ -78,3 +78,13 @@ test("cancelling the receiving panel request invalidates an in-flight claim or a
     assert.equal(await delivery.ready("two", "a"), null);
   }
 });
+
+test("a change of visible projects invalidates an offer even when both sets are partial", async () => {
+  const { delivery, state, start } = setup();
+  state.target = { ...target, warning: "partial", entries: [{ projectId: "p", taskId: "t" }] };
+  const { result } = await start();
+  const offer = await delivery.ready("one", "a");
+  state.target = { ...target, warning: "partial", entries: [{ projectId: "q", taskId: "t" }] };
+  assert.equal(await delivery.accept("one", "a", offer.id), false);
+  assert.equal(await result, false);
+});

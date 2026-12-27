@@ -22,7 +22,11 @@ async function until(check: () => boolean) {
 }
 
 async function setup(storage: Record<string, JsonValue> = {}, mapped = true, collision = false, hold = false) {
-  const state = { opens: 0, denied: 0, deniedTask: 't7', branch: tree.branch, requests: [] as string[], hold, lostProject: false, duplicate: false, release: undefined as (() => void) | undefined, focus: collision ? 'identity:key' : 'a' }
+  const state = {
+    opens: 0, denied: 0, deniedTask: 't7', branch: tree.branch, requests: [] as string[],
+    hold, lostProject: false, duplicate: false, secondProject: false, release: undefined as (() => void) | undefined,
+    focus: collision ? 'identity:key' : 'a',
+  }
   const host = mockHost({ storage, secrets: {
     'connection-v1': JSON.stringify(config), ['project-links-' + account]: mapped ? links : '[]',
   }, results: {
@@ -38,7 +42,8 @@ async function setup(storage: Record<string, JsonValue> = {}, mapped = true, col
     state.requests.push(path)
     if (path === '/api/auth/organization/list') return Response.json([{ id: 'w', name: 'Demo' }])
     if (path === '/api/project') return Response.json(state.lostProject ? []
-      : state.duplicate ? [{ ...project, slug: 'OTHER' }, project] : [project])
+      : state.duplicate ? [{ ...project, slug: 'OTHER' }, project]
+      : state.secondProject ? [project, { ...project, id: 'q', slug: 'HIDDEN' }] : [project])
     if (path === '/api/task/tasks/p') return Response.json({
       data: { id: 'p', columns: [], archivedTasks: [], plannedTasks: [
         { id: 't8', projectId: 'p', title: 'Review', status: 'planned', number: 8, priority: 'high' },
@@ -50,7 +55,7 @@ async function setup(storage: Record<string, JsonValue> = {}, mapped = true, col
         state.hold = false
         await new Promise<void>(resolve => { state.release = resolve })
       }
-      return Response.json({ id: path.slice(-2), projectId: 'p', number: Number(path.slice(-1)),
+      return Response.json({ id: path.slice(-2), projectId: path.endsWith('t9') ? 'q' : 'p', number: Number(path.slice(-1)),
         status: 'todo', priority: 'high', title: 'Review' })
     }
     throw new Error('Unexpected request')
@@ -245,4 +250,46 @@ test('duplicate project IDs cannot supply a different task key for the primary',
     await until(() => app.last()?.icon === 'warning')
     assert.equal(app.last()?.text, 'Kaneo')
   } finally { await app.close() }
+})
+
+test('a revoked project cannot hide a visible sibling or trigger migration of an already covered index', async () => {
+  for (const hiddenPrimary of [false, true]) {
+    const app = await setup()
+    try {
+      app.state.secondProject = true
+      const { tree, connectionId, focus, revision } = await app.command()
+      const linked = await app.worker.request('navigationEdit', {
+        focus, connectionId, revision, projectId: 'p', taskId: 't8', kind: 'link',
+      })
+      await app.worker.request('linkExistingTree', { projectId: 'q', taskId: 't9', tree, revision: linked.revision })
+      const before = await app.command()
+      if (hiddenPrimary) await app.worker.request('navigationEdit', {
+        focus, connectionId, revision: before.revision, projectId: 'q', taskId: 't9', kind: 'primary',
+      })
+      await until(() => app.last()?.text === (hiddenPrimary ? 'HIDDEN-9 +1' : 'APP-8 +1'))
+      app.state.secondProject = false
+      app.state.requests.length = 0
+      await app.worker.request('projects')
+      const available = await app.command()
+      assert.equal(available.mode, 'list')
+      assert.ok(available.warning)
+      assert.equal(available.entries.length, 1)
+      assert.equal(available.entries[0].taskId, 't8')
+      assert.equal(available.entries[0].primary, !hiddenPrimary)
+      await app.worker.request('tasks', { projectId: 'p' })
+      const current = { connectionId, focus: available.focus, revision: available.revision }
+      const refreshed = await app.worker.request('navigationRefresh', { ...current, intent: 'links' })
+      assert.equal(refreshed.mode, 'list')
+      assert.ok(!JSON.stringify(refreshed).match(/HIDDEN-9|"q"|"t9"/))
+      if (hiddenPrimary) await app.worker.request('navigationEdit', {
+        ...current, projectId: 'p', taskId: 't8', kind: 'primary',
+      })
+      const primary = await app.command('kaneo.primary')
+      assert.equal(primary.mode, 'card')
+      assert.equal(primary.entries[0].key, 'APP-8')
+      assert.ok(!app.state.requests.includes('/api/task/t9'))
+      assert.notEqual(app.last()?.icon, 'add')
+      assert.ok(!app.last()?.text?.includes('+1'))
+    } finally { await app.close() }
+  }
 })

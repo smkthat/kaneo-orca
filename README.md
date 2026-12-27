@@ -300,8 +300,8 @@ saved links. Each task is checked again when opened.
   first.
 - A warning means the plugin cannot verify the links or needs a primary.
   If the primary task is unavailable, use **Связанные задачи** to check
-  the remaining links and choose a new primary. Refresh the source board
-  to import older links.
+  the remaining links and choose a new primary. Links to inaccessible
+  projects stay hidden. Refresh the source board to import older links.
 
 Use **Вернуться к доске** to return to the same selection, filters and open
 form. When the same task already has an open form, **Вернуться к открытой

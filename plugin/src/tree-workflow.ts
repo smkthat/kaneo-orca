@@ -200,12 +200,15 @@ export function registerTreeWorkflow<C extends Connection>(orca: OrcaWorkerApi, 
     const catalog = await projects(config, false, () => { complete = false }, signal)
     const visible = new Set(catalog.map(p => p.id))
     const tasks = result.tasks.filter(t => visible.has(t.projectId))
-    if (tasks.length !== result.tasks.length) complete = false
+    const restricted = tasks.length !== result.tasks.length
     const primary = result.primary && visible.has(result.primary.projectId) ? result.primary : null
     if (complete) complete = await currentIndex(storage, scope, data)
     signal.throwIfAborted()
-    return { data, links: { tasks, primary, connectionId: config.connectionId, revision: stamp(config, data), complete,
-      ...(!complete && { warning: incomplete }) } }
+    // A covered index can still contain links to projects the account can no longer read.
+    return { data, covered: complete, restricted, links: {
+      tasks, primary, connectionId: config.connectionId, revision: stamp(config, data), complete: complete && !restricted,
+      ...((!complete || restricted) && { warning: incomplete }),
+    } }
   }
 
   orca.panels.handle('linkedTasks', async (input, request) => {

@@ -144,7 +144,8 @@ export function TreeNavigation({ offer, editor, draftScope, onBack, onSetup }: P
           mobileOpen={false}
           onBack={mode === "list" ? () => void choose("return", card) : onBack}
         />
-      ) : !card && (mode === "list" || (mode === "search" && board)) ? (
+      ) : mode === "list" && target.warning && !entries.length ? null
+        : !card && (mode === "list" || (mode === "search" && board)) ? (
         <NavigationPicker
           mode={mode}
           entries={entries}

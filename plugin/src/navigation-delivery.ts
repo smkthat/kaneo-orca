@@ -32,6 +32,10 @@ export function createDelivery(options: {
           old.revision !== next.revision || old.mode !== next.mode || old.warning !== next.warning) {
         throw new Error('Контекст изменился.')
       }
+      if (old.warning && (old.entries.length !== next.entries.length || old.entries.some((entry, index) =>
+        entry.projectId !== next.entries[index].projectId || entry.taskId !== next.entries[index].taskId))) {
+        throw new Error('Доступные связи изменились.')
+      }
       return next
     } finally {
       receiver?.removeEventListener('abort', cancelled)

@@ -30,7 +30,7 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
   let pending: AbortController | undefined
   let version = 0
   let verified: NavigationEntry | undefined
-  let trackedProject = ''
+  const trackedProjects = new Set<string>()
   let readingStatus = false
 
   async function resolve(intent: NavigationIntent, request: AbortSignal): Promise<NavigationTarget> {
@@ -42,7 +42,7 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
     const { tree, match, focusEpoch } = snapshot
     if (!tree || !snapshot.complete || tree.environment !== 'local' || tree.hostId !== 'local') throw new Error(stale)
     const projectId = match.kind === 'confirmed' ? match.kaneoId : ''
-    const { data, links } = await trees.reverse(config, tree, signal)
+    const { data, links, covered, restricted } = await trees.reverse(config, tree, signal)
     const projects = await services.projects(config, false, undefined, signal)
     const owners = new Map<string, Project | null>()
     for (const project of projects) owners.set(project.id, owners.has(project.id) ? null : project)
@@ -52,10 +52,12 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
       connectionId: config.connectionId, focus, tree, projectId, revision: links.revision,
       branch: displayBranch(snapshot.branch ?? ''), entries: [] as NavigationEntry[],
     }
-    let warning: string | undefined
+    let warning = covered && restricted
+      ? 'Часть проектов недоступна. Показаны только связи с доступными проектами.'
+      : undefined
     const primary = links.primary
-    if (pending?.signal === request) trackedProject = primary?.projectId ?? projectId
-    if (links.complete && primary) {
+    if (pending?.signal === request) track(projectId, links.tasks)
+    if (covered && primary) {
       const project = owners.get(primary.projectId)
       if (!project) throw new Error(stale)
       try {
@@ -69,7 +71,7 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
         warning = 'Основная задача недоступна. Проверьте остальные связи и выберите другую основную задачу.'
       }
     }
-    if (links.complete) {
+    if (covered) {
       for (const task of links.tasks) {
         if (primary && primary.projectId === task.projectId && primary.taskId === task.taskId) continue
         common.entries.push({ ...task, primary: false, key: savedTaskKey(data, task), title: '' })
@@ -79,7 +81,10 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
       throw new Error(stale)
     }
     signal.throwIfAborted()
-    if (warning) return { ...common, mode: 'list', warning }
+    if (warning) {
+      const openPrimary = intent === 'primary' && common.entries.some(entry => entry.primary)
+      return { ...common, mode: openPrimary ? 'card' : 'list', warning }
+    }
     if (!common.entries.length) {
       return { ...common, mode: !projectId ? 'setup' : links.complete ? 'search' : 'migrate' }
     }
@@ -103,12 +108,19 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
     }).catch(() => {})
   }
 
+  function track(projectId: string, entries: { projectId: string }[]) {
+    trackedProjects.clear()
+    if (projectId) trackedProjects.add(projectId)
+    for (const entry of entries) trackedProjects.add(entry.projectId)
+  }
+
   function show(key: number, target: NavigationTarget) {
     const primary = target.entries.find(row => row.primary)
     verified = primary
-    trackedProject = primary?.projectId ?? target.projectId
+    track(target.projectId, target.entries)
     readingStatus = false
-    if (primary) {
+    if (target.warning) publish(key, 'Kaneo', 'warning', target.warning)
+    else if (primary) {
       const extra = target.entries.length - 1
       const suffix = extra ? ' +' + extra : ''
       const label = primary.key.slice(0, 64 - suffix.length)
@@ -123,7 +135,7 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
     pending = new AbortController()
     const { signal } = pending
     verified = undefined
-    trackedProject = ''
+    trackedProjects.clear()
     readingStatus = true
     const key = ++version
     publish(key, 'Kaneo', 'blocks', 'Проверяем связи активного дерева…')
@@ -145,8 +157,8 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
       return ok ? 'Переход принят панелью Kaneo.' : manual
     })
   }
-  const pageScope = (panelId: string, value: NavigationGuard) =>
-    revision(panelId, value.connectionId, value.focus, value.revision)
+  const pageScope = (panelId: string, value: NavigationTarget) =>
+    revision(panelId, value.connectionId, value.focus, value.revision, value.entries.map(row => [row.projectId, row.taskId]))
   const firstPage = (panelId: string, target: NavigationTarget) => services.pages(pageScope(panelId, target), target)
 
   orca.panels.handle('navigationReady', async (input, { panel, signal }) => {
@@ -158,24 +170,25 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
     accepted: await delivery.accept(panel.id, input?.connectionId, input?.id, signal),
   }))
 
-  async function checked(input: NavigationGuard, intent: NavigationIntent, signal: AbortSignal, allowMigration = false) {
+  async function checked(input: NavigationGuard, intent: NavigationIntent, signal: AbortSignal,
+    action: 'edit' | 'refresh' | 'page' = 'edit') {
     const key = version
     const target = await resolve(intent, signal).catch(error => {
       if (!signal.aborted && key === version) unavailable()
       throw error
     })
-    if (target.warning && key === version && verified) unavailable()
+    if (target.warning && key === version && verified && action !== 'page') unavailable()
     if (input?.focus !== target.focus || input.connectionId !== target.connectionId ||
-        (!allowMigration && input.revision !== target.revision)) throw new Error(stale)
+        (action !== 'refresh' && input.revision !== target.revision)) throw new Error(stale)
     return target
   }
 
   // A full project read may have published imported records. It cannot change the active tree.
   orca.panels.handle('navigationRefresh', async (input, request) =>
-    firstPage(request.panel.id, await checked(input, input.intent, request.signal, true)))
+    firstPage(request.panel.id, await checked(input, input.intent, request.signal, 'refresh')))
   orca.panels.handle('navigationPage', async (input, { panel, signal }) => {
     if (typeof input?.cursor !== 'string' || !input.cursor) throw new Error(stale)
-    const next = await checked(input, 'links', signal)
+    const next = await checked(input, 'links', signal, 'page')
     const page = services.pages(pageScope(panel.id, next), input.cursor)
     if (page.warning !== next.warning || page.mode !== next.mode) throw new Error(stale)
     return page
@@ -200,10 +213,10 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
       if (!edge || current.mode !== 'list') throw new Error(stale)
       promote(data, input, edge.id)
     })
-    return firstPage(request.panel.id, await checked(input, 'links', signal, true))
+    return firstPage(request.panel.id, await checked(input, 'links', signal, 'refresh'))
   })
   function unavailable(projectId?: string, taskId?: string) {
-    if (projectId && trackedProject && trackedProject !== projectId) return
+    if (projectId && trackedProjects.size && !trackedProjects.has(projectId)) return
     if (taskId && verified && verified.taskId !== taskId) return
     delivery.cancel()
     pending?.abort()
@@ -215,7 +228,7 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
   return {
     refresh, unavailable,
     checkProjects(rows: Project[]) {
-      if (!rows.length || (trackedProject && rows.filter(row => row.id === trackedProject).length !== 1)) unavailable()
+      if (!rows.length || [...trackedProjects].some(id => rows.filter(row => row.id === id).length !== 1)) unavailable()
       else if (readingStatus) refresh()
     },
     checkBoard(projectId: string, rows: { id: string }[]) {
@@ -225,7 +238,7 @@ export function registerActiveTree<C extends Connection>(orca: OrcaWorkerApi, se
     stop() {
       version++
       verified = undefined
-      trackedProject = ''
+      trackedProjects.clear()
       readingStatus = false
       pending?.abort()
       delivery.cancel()
