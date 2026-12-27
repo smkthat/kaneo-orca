@@ -114,7 +114,8 @@ export function useWorkspaceNavigation(
       if (signal.aborted || (epoch.current !== undefined && epoch.current > snapshot.focusEpoch)) return;
       epoch.current = snapshot.focusEpoch;
       trackingTree.current = !!snapshot.tree;
-      setFocus(snapshot);
+      // Opening and closing a form rechecks navigation but need not repeat the same reverse lookup.
+      setFocus(previous => previous?.revision === snapshot.revision ? previous : snapshot);
       if (blocked || settings.pin || (current && snapshot.manualProjectId === current)) return;
       const { match, revision } = snapshot;
       if (match.kind === "ambiguous") {

@@ -767,6 +767,35 @@ async function checkTreeLinks(browser, width) {
   await page.close();
 }
 
+/** Losing focus must clear the latest queued ad hoc query without changing its other conditions. */
+async function checkDeferredTreeReset(browser, changeMine) {
+  const page = await browser.newPage({ viewport: { width: 1180, height: 900 }, reducedMotion: "reduce" });
+  page.setDefaultTimeout(5000);
+  await page.route("**/*", servePanel);
+  await page.addInitScript(installOrca, { pin: "p", boardTree: true });
+  await page.goto(origin);
+  const tree = button(page, "С этим деревом: подтверждённые связи");
+  const mine = button(page, "Мои задачи");
+  if (changeMine) {
+    await tree.click();
+    await page.waitForFunction(() => window.fixture.views.p.query.quick === "activeTree");
+  }
+  await page.evaluate(() => { window.fixture.hold = "query"; });
+  await (changeMine ? mine : tree).click();
+  await page.waitForFunction(() => !!window.fixture.resumeWrite);
+  await page.evaluate(() => window.fixture.focus("ambiguous"));
+  await page.waitForFunction(() => document.querySelector('[aria-label^="С этим деревом"]').ariaPressed === "false");
+  await page.evaluate(() => window.fixture.resumeWrite());
+  await page.waitForFunction(n => window.fixture.boardWrites.filter(kind => kind === "query").length >= n,
+    changeMine ? 3 : 2);
+  await page.reload();
+  await page.waitForFunction(() => window.fixture.reverseReads > 0);
+  await page.getByRole("heading", { name: "Проверить сборку" }).waitFor();
+  assert.equal(await tree.getAttribute("aria-pressed"), "false");
+  assert.equal(await mine.getAttribute("aria-pressed"), String(changeMine));
+  await page.close();
+}
+
 /** Hold a read, a write and an account refresh independently to exercise cross-panel ordering. */
 async function checkViewDelays(browser) {
   const page = await browser.newPage({ viewport: { width: 1180, height: 900 }, timezoneId: "America/Los_Angeles" });
@@ -952,6 +981,7 @@ async function checkBoardViews(browser, width) {
   await button(page, "Сохранить").click();
   const view = button(page, "Проверить");
   await view.waitFor();
+  assert.equal(await page.evaluate(() => window.fixture.reverseReads), 1);
   await capture(page, "board_view");
   await button(page, "Управление выборками").click();
   await button(page, "По умолчанию Проверить").click();
@@ -1001,6 +1031,7 @@ async function checkBoardViews(browser, width) {
 
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
+  for (const changeMine of [false, true]) await checkDeferredTreeReset(browser, changeMine);
   await checkViewDelays(browser);
   await checkConcurrentViews(browser);
   await checkViewNavigation(browser);

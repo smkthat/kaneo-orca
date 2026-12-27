@@ -109,21 +109,26 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
     };
   }, [connectionId, projectId, refresh, read, setEditing]);
 
-  const save = useCallback((change: BoardChange, seenRevision?: string) => {
+  const save = useCallback((action: BoardChange | "clearTree", seenRevision?: string) => {
     const state = session.current;
     if (!state) return Promise.resolve(false);
     const generation = state.generation;
     const result = state.queue.then(async () => {
-      // A completed visit belongs to its original board even after the panel moves on.
-      if (change.kind !== "visit" &&
-          (state !== session.current || !state.current || generation !== state.generation)) return false;
+      // Read the latest conditions after earlier queued writes to avoid restoring an old query.
+      if (action === "clearTree" && state.current?.query.quick !== "activeTree") return true;
+      const change: BoardChange = action === "clearTree"
+        ? { kind: "query", query: { ...state.current!.query, quick: "all" } }
+        : action;
+      // Completed visits and filter updates belong to the board that accepted the gesture.
+      if (change.kind !== "visit" && (!state.current || generation !== state.generation ||
+          (state !== session.current && change.kind !== "query"))) return false;
       try {
         const updated = await request("changeBoardViews", {
           projectId: state.projectId, connectionId: state.connectionId,
           revision: seenRevision ?? state.current?.revision ?? "", change,
         });
-        if (state !== session.current) return false;
         state.current = updated;
+        if (state !== session.current) return false;
         setBoard(updated);
         setError("");
         if (change.kind === "create") {
@@ -150,10 +155,8 @@ export function useBoardViews(connectionId: string, projectId: string, tree: str
     if (query === selection.query) return;
     setSelection({ ...selection, query });
     // Clear the last ad hoc tree filter, leaving named views and other conditions intact.
-    if (!selection.activeId && board?.query.quick === "activeTree") {
-      void save({ kind: "query", query: { ...board.query, quick: "all" } });
-    }
-  }, [query, selection, board, save]);
+    if (!selection.activeId) void save("clearTree");
+  }, [query, selection, save]);
 
   function choose(next: ReturnType<typeof empty>) {
     const normalized = withTree(next.query, tree);
