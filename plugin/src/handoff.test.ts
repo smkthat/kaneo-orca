@@ -1,7 +1,10 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import type { JsonValue } from 'orca/worker'
 import type { PluginRequestInput } from 'orca'
 import type { TaskRow } from './protocol.ts'
 import * as hostCli from './chat.ts'
+import { revision } from './workflow-preferences.ts'
+import { treeKey } from './tree-links.ts'
 import { registerHandlers } from './worker.ts'
 
 const config = { apiUrl: 'https://api.invalid', webUrl: 'https://demo.invalid', apiKey: 'fixture-key' }
@@ -213,13 +216,18 @@ test('propagates denied access without reading labels, activity or relations', a
   } finally { await close() }
 })
 
-async function fixture() {
-  const host = mockHost()
+async function fixture(options: Parameters<typeof mockHost>[0] = {}) {
+  const local = { id: 'tree1', path: '/synthetic', projectId: 'repository', hostId: 'local', kind: 'worktree', name: 'Demo', branch: 'task/app-1' }
+  const host = mockHost({ ...options, results: {
+    'workspace.list': { workspaces: [local], truncated: false },
+    'project.list': { projects: [{ id: 'repository', kind: 'git', name: 'Repo', hostId: 'local', path: '/synthetic' }], truncated: false },
+    ...options.results,
+  } })
   const sent: string[] = []
   const created: hostCli.CreateWorktreeOptions[] = []
   const state = {
     userId: 'demo', taskNumber: 1, projectId: 'repo', availability: 'present', failCreation: false,
-    beforeSend: async () => {},
+    beforeSend: async () => {}, beforeReceipt: () => {}, denied: '',
   }
   const cli: typeof hostCli = {
     ...hostCli,
@@ -237,14 +245,20 @@ async function fixture() {
     createOrcaWorktree: async options => {
       created.push(options)
       if (state.failCreation) throw new Error('Создание не подтверждено.')
+      state.beforeReceipt()
       return { worktreeId: 'tree1', branch: 'actual-branch', message: 'Готово.', promptDelivered: false }
     },
     listOrcaProjects: async () => [{ id: 'repo', label: 'Repo' }],
     listWorktreeEnvironments: async () => [{ id: 'local', label: 'Эта Orca' }],
+    localInventory: async () => ({
+      complete: state.availability !== 'truncated',
+      trees: state.availability === 'present' ? [{ ...local, repoId: 'repository', projectId: 'repo' }] : [],
+      projects: [{ id: 'repo', kind: 'git', displayName: 'Repo', sourceRepoIds: ['repository'] }],
+    }),
     listKnownWorktrees: async () => {
       if (state.availability === 'offline') throw new Error('Нет связи')
       const id = state.availability === 'present' ? 'tree1' : 'different'
-      return { trees: [{ id, branch: 'actual-branch' }], truncated: state.availability === 'truncated' }
+      return { trees: [{ id, hostId: 'local', projectId: 'repo', branch: 'actual-branch' }], truncated: state.availability === 'truncated' }
     },
   }
   const worker = await mountWorker({ default: orca => registerHandlers(orca, cli) }, { host })
@@ -257,8 +271,14 @@ async function fixture() {
     if (path === '/api/auth/get-session') return Response.json({ user: { id: state.userId, name: 'Демо' } })
     if (path === '/api/auth/organization/list') return Response.json([{ id: 'w', name: 'Workspace' }])
     if (path === '/api/project') return Response.json([{ id: 'p', workspaceId: 'w', name: 'Project', slug: 'APP' }])
-    if (path === '/api/task/t') return Response.json({
-      id: 't', projectId: 'p', number: state.taskNumber, status: 'todo', priority: 'high',
+    if (path === '/api/task/tasks/p') return Response.json({
+      data: { id: 'p', columns: [{ id: 'todo', slug: 'todo', name: 'Todo', position: 0, icon: null,
+        isFinal: false, tasks: [boardTask] }], archivedTasks: [], plannedTasks: [] },
+      pagination: { page: 1, totalPages: 1, relatedPage: 1, relatedTotalPages: 1 },
+    })
+    if (state.denied && path === '/api/task/' + state.denied) return new Response(null, { status: 403 })
+    if (['/api/task/t', '/api/task/other', '/api/task/third'].includes(path)) return Response.json({
+      id: path.slice('/api/task/'.length), projectId: 'p', number: state.taskNumber, status: 'todo', priority: 'high',
       title: 'Не передавать', description: 'Фрагмент\r\nиз карточки\n' + 'Личные данные'.repeat(8000),
     })
     if (path === '/api/github-integration/project/p') return Response.json({ branchPattern: 'gh/{number}' })
@@ -325,7 +345,7 @@ test('a manual pattern skips the integration query until the link is removed', a
 
 test('привязывает только подтверждённое дерево и проверяет ID в окружении, даже если ветки совпадают', async () => {
   const { worker, host, created, state, close } = await fixture()
-  const list = async () => (await worker.request('linkedTrees', selection)).trees
+  const list = async () => (await worker.request('linkedWork', selection)).trees
   try {
     await worker.request('connect', config)
     state.projectId = 'other'
@@ -345,14 +365,19 @@ test('привязывает только подтверждённое дере�
     assert.equal(JSON.stringify(created[1]).includes('demo.invalid'), false)
     await worker.request('createWorktree', { ...tree, includeTask: true, agent: 'codex', prompt: '- вопрос' })
     assert.equal(created[2].prompt, expected + '\n\n- вопрос')
-    assert.deepEqual(await list(), [{ id: 'tree1', environment: 'local', branch: 'actual-branch', status: 'available' }])
+    const links = await list()
+    assert.equal(links.length, 1)
+    assert.deepEqual(links[0].tree, { id: revision('tree1'), projectId: 'repo', hostId: 'local', environment: 'local' })
+    assert.equal(links[0].branch, 'actual-branch')
+    assert.equal(links[0].status, 'available')
+    assert.equal(JSON.stringify(links).includes('tree1'), false)
     for (const [mode, status] of [['offline','unknown'], ['truncated','unknown'], ['missing','missing']]) {
       state.availability = mode
       assert.equal((await list())[0].status, status)
     }
     const stored = JSON.stringify(host.data().storage)
     assert.equal(stored.includes('вопрос') || stored.includes('demo.invalid') || stored.includes(config.apiKey), false)
-    assert.deepEqual((await worker.request('linkedTrees', { ...selection, taskId: 'other' })).trees, [])
+    assert.deepEqual((await worker.request('linkedWork', { ...selection, taskId: 'other' })).trees, [])
     state.userId = 'else'
     await worker.request('connect', config)
     assert.deepEqual(await list(), [])
@@ -362,5 +387,160 @@ test('привязывает только подтверждённое дере�
     await worker.request('connect', config)
     assert.equal((await list()).length, 1)
     assert.deepEqual(host.refusals, [])
+  } finally { await close() }
+})
+
+test('only links a verified local worktree, rejects stale edits and unlinks an exact missing edge', async () => {
+  const { worker, state, routes, sent, created, close } = await fixture()
+  try {
+    await worker.request('connect', config)
+    const snapshot = await worker.request('linkedWork', selection)
+    const { choices } = await worker.request('treeChoices', selection)
+    assert.equal(choices.length, 1)
+    assert.equal(choices[0].suggested, true)
+    const ref = choices[0].tree
+    assert.deepEqual(ref, { id: revision('tree1'), environment: 'local', hostId: 'local', projectId: 'repo' })
+    const edit = { ...selection, tree: ref, revision: snapshot.revision }
+    await assert.rejects(worker.request('linkExistingTree', { ...edit, tree: { ...ref, hostId: 'ssh:peer' } }))
+    state.availability = 'missing'
+    await assert.rejects(worker.request('linkExistingTree', edit))
+    state.availability = 'present'
+    const linked = await worker.request('linkExistingTree', edit)
+    assert.equal(linked.trees.length, 1)
+    assert.equal(linked.trees[0].primary, true)
+    assert.ok(routes.includes('/api/task/t'))
+    const reverse = await worker.request('linkedTasks', { tree: ref })
+    assert.deepEqual(reverse.tasks, [selection])
+    assert.equal(reverse.revision, linked.revision)
+    assert.ok(reverse.connectionId)
+    await assert.rejects(worker.request('linkExistingTree', edit))
+    const remove = { ...selection, edgeId: linked.trees[0].id, revision: linked.revision }
+    await worker.request('connect', config)
+    await assert.rejects(worker.request('unlinkTaskTree', remove))
+    state.availability = 'missing'
+    const current = await worker.request('linkedWork', selection)
+    assert.equal(current.trees[0].status, 'missing')
+    await assert.rejects(worker.request('setPrimaryTask', { ...remove, revision: current.revision }))
+    await worker.request('unlinkTaskTree', { ...remove, revision: current.revision })
+    assert.deepEqual((await worker.request('linkedTasks', { tree: ref })).tasks, [])
+    assert.deepEqual([created, sent], [[], []])
+  } finally { await close() }
+})
+
+test('imports before board filtering without extra task reads and exposes incomplete coverage on failure', async () => {
+  const key = treeKey(revision(config.apiUrl + '/api', 'demo'), 'p', 't')
+  for (const fail of [false, true]) {
+    const { worker, routes, host, close } = await fixture({
+      storage: { [key]: [{ id: 'tree1', environment: 'local', branch: 'demo' }] },
+      results: fail ? { 'storage.set': () => { throw new Error('full') } } : {},
+    })
+    try {
+      await worker.request('connect', config)
+      const ref = { id: revision('tree1'), environment: 'local', hostId: 'local', projectId: 'repo' }
+      assert.equal((await worker.request('linkedTasks', { tree: ref })).complete, false)
+      await worker.request('tasks', { projectId: 'p' })
+      assert.equal(routes.includes('/api/task/t'), false)
+      const result = await worker.request('linkedTasks', { tree: ref })
+      assert.equal(result.complete, !fail)
+      if (fail) assert.ok(result.warning)
+      else assert.deepEqual(result.primary, selection)
+      assert.ok(host.data().storage[key])
+    } finally { await close() }
+  }
+})
+
+test('checks durable storage before starting a worktree', async () => {
+  const { worker, created, close } = await fixture({ results: { 'storage.set': () => { throw new Error('full') } } })
+  try {
+    await worker.request('connect', config)
+    await assert.rejects(worker.request('createWorktree', tree), /Создание не запускалось/)
+    assert.equal(created.length, 0)
+  } finally { await close() }
+})
+
+test('a failed index write after creation survives restart until manual recovery of that task', async () => {
+  const first = await fixture()
+  try {
+    await first.worker.request('connect', config)
+    first.state.beforeReceipt = () => first.host.respond('storage.set', () => { throw new Error('full') })
+    const result = await first.worker.request('createWorktree', tree)
+    assert.ok('worktreeId' in result && result.message.includes('Не удалось сохранить связь'))
+    assert.equal(first.created.length, 1)
+    assert.equal((await first.worker.request('linkedWork', selection)).complete, false)
+  } finally { await first.close() }
+  const { worker, close, created } = await fixture({ storage: first.host.data().storage as Record<string, JsonValue> })
+  try {
+    await worker.request('connect', config)
+    const snapshot = await worker.request('linkedWork', selection)
+    assert.equal(snapshot.complete, false)
+    assert.equal((await worker.request('linkedWork', { ...selection, taskId: 'other' })).complete, true)
+    const ref = (await worker.request('treeChoices', selection)).choices[0].tree
+    assert.equal((await worker.request('linkedTasks', { tree: ref })).complete, false)
+    const linked = await worker.request('linkExistingTree', { ...selection, tree: ref, revision: snapshot.revision })
+    assert.equal(linked.complete, false)
+    assert.ok(linked.pendingCheckId)
+    await assert.rejects(worker.request('confirmTreeCheck', {
+      ...selection, revision: linked.revision, checkId: 'other',
+    }))
+    await worker.request('confirmTreeCheck', {
+      ...selection, revision: linked.revision, checkId: linked.pendingCheckId,
+    })
+    assert.equal((await worker.request('linkedWork', selection)).complete, true)
+    assert.equal((await worker.request('linkedTasks', { tree: ref })).complete, true)
+    assert.equal(created.length, 0)
+  } finally { await close() }
+})
+
+test('remapping a project keeps existing tree identities and only one panel can publish a given revision', async () => {
+  const { worker, close } = await fixture()
+  try {
+    await worker.request('connect', config)
+    const { choices } = await worker.request('treeChoices', selection)
+    const before = await worker.request('linkedWork', selection)
+    const input = { ...selection, tree: choices[0].tree, revision: before.revision }
+    const writes = await Promise.allSettled([
+      worker.request('linkExistingTree', input), worker.request('linkExistingTree', input),
+    ])
+    assert.equal(writes.filter(w => w.status === 'fulfilled').length, 1)
+    const links = await worker.request('projectLinks')
+    const pair = await worker.request('saveProjectLink', { kaneoId: 'p', orcaId: 'repo', pattern: '', revision: links.revision })
+    await worker.request('removeProjectLink', { kaneoId: 'p', revision: pair.revision })
+    const after = await worker.request('linkedTasks', { tree: input.tree })
+    assert.deepEqual(after.primary, selection)
+    assert.equal(after.complete, true)
+    assert.deepEqual((await worker.request('linkedTasks', { tree: { ...input.tree, hostId: 'remote' } })).tasks, [])
+    const settings = await worker.request('workflowPreferences')
+    assert.equal(settings.treeLayout, 'rows')
+    await worker.request('updateWorkflow', { change: { kind: 'treeLayout', layout: 'chips' }, revision: settings.revision })
+    await worker.request('connect', config)
+    assert.equal((await worker.request('linkedWork', selection)).layout, 'chips')
+  } finally { await close() }
+})
+
+test('denied successors leave the full membership and primary unchanged', async () => {
+  const { worker, state, close } = await fixture()
+  try {
+    await worker.request('connect', config)
+    const ref = (await worker.request('treeChoices', selection)).choices[0].tree
+    const add = async (taskId: string) => {
+      const current = await worker.request('linkedWork', selection)
+      await worker.request('linkExistingTree', { ...selection, taskId, tree: ref, revision: current.revision })
+    }
+    await add('t')
+    for (const id of ['other', 'third']) {
+      await add(id)
+      const before = await worker.request('linkedWork', selection)
+      state.denied = 'other'
+      await assert.rejects(worker.request('linkedWork', { ...selection, taskId: 'other' }), /403/)
+      await assert.rejects(worker.request('unlinkTaskTree', {
+        ...selection, edgeId: before.trees[0].id, revision: before.revision,
+        ...(id === 'third' && { replacement: { projectId: 'p', taskId: 'other' } }),
+      }), /403/)
+      state.denied = ''
+      const after = await worker.request('linkedTasks', { tree: ref })
+      assert.equal(after.revision, before.revision)
+      assert.deepEqual(after.primary, selection)
+      assert.equal(after.tasks.length, id === 'other' ? 2 : 3)
+    }
   } finally { await close() }
 })

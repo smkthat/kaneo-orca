@@ -496,6 +496,7 @@ function WorkflowSettings({
   orcaName: (id: string) => string;
 }) {
   const [preferences, setPreferences] = useState<WorkflowPreferences>();
+  const pendingRead = useRef<AbortController | null>(null);
   const [projectId, setProjectId] = useState(
     projects.some((project) => project.id === initialProject) ? initialProject : "",
   );
@@ -504,29 +505,39 @@ function WorkflowSettings({
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    let active = true;
-    request("workflowPreferences")
-      .then((result) => {
-        if (active) setPreferences(result);
-      })
-      .catch((error) => {
-        if (active) setFeedback(describeError(error, "Не удалось загрузить режим переключения."));
-      });
+    function refresh() {
+      pendingRead.current?.abort();
+      const controller = new AbortController();
+      pendingRead.current = controller;
+      const { signal } = controller;
+      request("workflowPreferences", undefined, { signal })
+        .then((result) => {
+          if (!signal.aborted) setPreferences(result);
+        })
+        .catch((error) => {
+          if (!signal.aborted) setFeedback(describeError(error, "Не удалось загрузить настройки."));
+        });
+    }
+    const subscription = window.orca?.plugin?.on("workflow.changed", refresh);
+    refresh();
     return () => {
-      active = false;
+      subscription?.dispose();
+      pendingRead.current?.abort();
     };
   }, [retry]);
 
   async function update(change: WorkflowChange) {
     if (!preferences || busy) return;
+    pendingRead.current?.abort();
     setBusy(true);
     setFeedback("");
     const revision = preferences.revision;
     try {
-      setPreferences(await request("updateWorkflow", { revision, change }));
+      const saved = await request("updateWorkflow", { revision, change });
+      setPreferences((current) => current?.revision === revision ? saved : current);
     } catch (error) {
       const latest = await request("workflowPreferences").catch(() => undefined);
-      if (latest) setPreferences(latest);
+      if (latest) setPreferences((current) => current?.revision === revision ? latest : current);
       setFeedback(
         latest && latest.revision !== revision
           ? "Настройки изменились. Проверьте обновлённые значения и повторите выбор."
@@ -618,6 +629,24 @@ function WorkflowSettings({
         </>
       )}
       {feedback && <Status>{feedback}</Status>}
+      <div className="grid gap-2 border-t border-border/80 pt-3">
+        <Picker
+          size="sm"
+          label="Отображение рабочих деревьев"
+          value={preferences.treeLayout}
+          disabled={busy}
+          options={[
+            { id: "rows", label: "Строки" },
+            { id: "chips", label: "Чипы" },
+          ]}
+          onChange={(layout) => {
+            if (layout === "rows" || layout === "chips") void update({ kind: "treeLayout", layout });
+          }}
+        />
+        <p className="text-xs text-muted-foreground">
+          Для всех карточек этого аккаунта на текущем сервере Kaneo.
+        </p>
+      </div>
     </section>
   );
 }

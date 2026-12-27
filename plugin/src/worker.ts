@@ -13,7 +13,8 @@ import { loadActivity } from './task-activity.ts'
 import { OutcomeUnknown } from './orca-receipts.ts'
 import { validRef } from './git-ref.ts'
 import { taskMessage } from './task-message.ts'
-import { linkedTrees, rememberTree, treeKey } from './tree-links.ts'
+import { registerTreeWorkflow } from './tree-workflow.ts'
+import { revision } from './workflow-preferences.ts'
 import { createBoardPages } from './board-pages.ts'
 import * as hostCli from './chat.ts'
 import type { MessageContext, PanelState } from './protocol.ts'
@@ -126,14 +127,11 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
 
   const pendingWorktrees = new Set<string>()
   const pendingChats = new Set<string>()
-  orca.panels.handle('linkedTrees', async input => {
-    const config = await requireConnection()
-    const project = await findProject(config, requiredText(input?.projectId, 'Проект Kaneo'))
-    const key = treeKey(accountScope(config), project.id, requiredText(input?.taskId, 'Задача'))
-    const trees = await linkedTrees(orca.storage, key, cli)
-    if (scope(config) !== scope(await requireConnection())) throw new Error('Подключение Kaneo изменилось.')
-    return { trees }
+  const treeWorkflow = registerTreeWorkflow<Connection>(orca, cli, {
+    pages: boardPages.linkedWork,
+    connection: requireConnection, account: accountScope, serialize: change, projects, signal: taskReader.readSignal,
   })
+
   async function checkEnvironment(environment: string) {
     if (environment !== 'local' && !(await listWorktreeEnvironments()).some(row => row.id === environment)) {
       throw new Error('Выберите подключённый Orca Server.')
@@ -173,6 +171,7 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
     const key = JSON.stringify([environment, setupId, branch || name])
     if (pendingWorktrees.has(key)) throw new Error('Orca уже создаёт это рабочее дерево.')
     pendingWorktrees.add(key)
+    let receipt: Awaited<ReturnType<typeof treeWorkflow.reserve>> | undefined
     try {
       const [options, task] = await Promise.all([listWorktreeOptions(environment), verifyTask(config, input)])
       const target = options.targets.find(row => row.id === setupId)
@@ -196,18 +195,24 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
       if (Date.now() - started > 27_000) {
         throw new Error('Проверка заняла слишком много времени. Создание не запускалось, повторите попытку.')
       }
+      const owner = { environment, projectId: target.projectId, hostId: target.hostId }
+      receipt = await treeWorkflow.reserve(config, input, owner)
+      if (scope(config) !== scope(await requireConnection())) throw new Error('Подключение Kaneo изменилось.')
+      signal.throwIfAborted()
       const { worktreeId, branch: created, message, promptDelivered } = await createOrcaWorktree({
         environment, setupId, name, branch, base, parent, note, setup, source: sourceReference,
         agent, model, effort, surface, prompt, activate: input?.activate === true
       })
-      const storageKey = treeKey(accountScope(config), input.projectId, input.taskId)
-      // Не повторяем создание при ошибке локального хранилища.
-      const saved = await change(() => rememberTree(orca.storage, storageKey, {
-        id: worktreeId, environment, branch: created,
-      })).then(() => true, () => false)
+      const saved = await treeWorkflow.created(config, input, task.key, {
+        id: revision(worktreeId), ...owner,
+      }, created, receipt)
       return { worktreeId, branch: created, promptDelivered, message: saved ? message : message + ' Не удалось сохранить связь с задачей.' }
     } catch (error) {
-      if (error instanceof OutcomeUnknown) return { unconfirmed: true as const, message: error.message }
+      if (error instanceof OutcomeUnknown) {
+        await receipt?.interrupted()
+        return { unconfirmed: true as const, message: error.message }
+      }
+      await receipt?.commit()
       throw error
     } finally {
       pendingWorktrees.delete(key)
@@ -258,6 +263,8 @@ export function registerHandlers(orca: OrcaWorkerApi, cli: typeof hostCli) {
     const pageScope = JSON.stringify([scope(config), project.id])
     if (input.cursor !== undefined) return boardPages.tasks(pageScope, requiredText(input.cursor, 'Курсор'))
     const board = await taskReader.list(config, project, signal)
+    signal.throwIfAborted()
+    await treeWorkflow.importBoard(config, project.id, board.tasks, signal)
     signal.throwIfAborted()
     return boardPages.tasks(pageScope, board)
   })

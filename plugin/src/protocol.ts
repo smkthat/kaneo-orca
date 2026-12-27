@@ -64,9 +64,11 @@ export type ProjectPair = Pick<ProjectLink, 'kaneoId' | 'orcaId'>
 export type LinkCatalog = { links: ProjectLink[]; revision: string }
 export type FollowMode = 'ask' | 'follow' | 'stay'
 export type WorkflowPreferences = {
+  treeLayout: TreeLayout
   mode: FollowMode; overrides: Record<string, FollowMode>; pin: string; dismissed: ProjectPair[]; revision: string
 }
 export type WorkflowChange =
+  | { kind: 'treeLayout'; layout: TreeLayout }
   | { kind: 'mode'; mode: FollowMode }
   | { kind: 'override'; projectId: string; mode: FollowMode | 'inherit' }
   | { kind: 'pin'; projectId: string }
@@ -79,15 +81,31 @@ export type FocusSnapshot = {
 }
 export type WorkspaceChoice = ProjectPair & { revision: string; action: 'confirm' | 'dismiss' | 'hide' }
 type Selection = { projectId: string }
-type TaskSelection = Selection & { taskId: string }
+export type TaskSelection = Selection & { taskId: string }
 export type MessageContext = { expectedKey: string; expectedUrl: string; excerpt: string }
 type Unconfirmed = { unconfirmed: true; message: string }
 export type LinkedTree = {
   id: string; environment: string; branch: string; status: 'available' | 'missing' | 'unknown'
 }
 
+export type TreeLayout = 'rows' | 'chips'
+export type TreeLink = LinkedTree & {
+  tree: TreeRef | null; primary: boolean; unresolved: boolean
+  replacements: (TaskSelection & { label: string })[]
+}
+export type LinkedWork = {
+  pendingCheckId?: string; cursor?: string; trees: TreeLink[]; revision: string; complete: boolean; warning?: string; layout: TreeLayout
+}
+export type TreeChoice = { tree: TreeRef; branch: string; label: string; suggested: boolean }
+export type TreeLinksResult = {
+  tasks: TaskSelection[]; primary: TaskSelection | null; connectionId: string; revision: string
+  complete: boolean; warning?: string
+}
+type LinkEdit = TaskSelection & { revision: string; edgeId: string }
+
 declare module 'orca' {
   interface PluginPanelEvents {
+    'treeLinks.changed': Record<string, never>
     'workflow.changed': { focusEpoch: number }
   }
   interface PluginRequests {
@@ -108,7 +126,13 @@ declare module 'orca' {
       input: TaskSelection & CreateWorktreeOptions & MessageContext & { includeTask: boolean; orcaProjectId: string };
       output: { branch: string; message: string; worktreeId: string; promptDelivered: boolean } | Unconfirmed
     }
-    linkedTrees: { input: TaskSelection; output: { trees: LinkedTree[] } }
+    linkedWork: { input: TaskSelection & { cursor?: string }; output: LinkedWork }
+    treeChoices: { input: TaskSelection; output: { choices: TreeChoice[]; warning?: string } }
+    linkedTasks: { input: { tree: TreeRef }; output: TreeLinksResult }
+    linkExistingTree: { input: TaskSelection & { tree: TreeRef; revision: string }; output: LinkedWork }
+    confirmTreeCheck: { input: TaskSelection & { revision: string; checkId: string }; output: LinkedWork }
+    setPrimaryTask: { input: LinkEdit; output: LinkedWork }
+    unlinkTaskTree: { input: LinkEdit & { replacement?: TaskSelection }; output: LinkedWork }
     state: { output: PanelState }
     connect: { input: { apiUrl: string; webUrl: string; apiKey: string }; output: PanelState }
     disconnect: { output: PanelState }

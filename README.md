@@ -2,9 +2,9 @@
 title: "Kaneo for Orca"
 description: "Install the panel, browse Kaneo tasks and send instructions to an Orca agent."
 status: draft
-version: "0.11.0"
+version: "0.12.0"
 date: "2026-12-27"
-reason: "Explain workspace consent, confirmed project links, switching rules and pinning."
+reason: "Document local worktree links, primary tasks, recovery and migration from 0.3.0."
 tags: [orca, kaneo, reference]
 ---
 
@@ -219,10 +219,40 @@ task key and link in the initial agent message, select **Передать ном
 After creation, the panel shows the actual branch, how the agent started
 and whether Orca accepted the message. Local branches appear as short names
 such as `feature/app-1` even if Orca returns `refs/heads/feature/app-1`.
-Reopening the task checks up to ten
-recently created worktrees by ID. Links are scoped to the server, account,
-project and task. When Orca returns an incomplete list, a missing entry
-shows **Статус неизвестен**.
+Before creation the plugin reserves a local recovery record. If it cannot
+save that record, creation does not start. If Orca confirms creation but
+the link fails to save, check the existing worktree in Orca and link it
+manually when storage is available. The warning survives a restart.
+If the ID could not be recorded, use **Я проверил связь** after verifying
+the outcome and linking any existing tree. This dismisses the warning
+without repeating creation.
+
+## Manage worktree links
+
+In **Рабочие деревья**, choose **Привязать дерево**, select an existing
+local Git worktree and click **Привязать**. A task key in the branch is
+only a hint. The plugin checks the host, project and worktree IDs again
+when you save. Use the project and short ID to distinguish identical
+branch names. Changing a project mapping leaves these links in place.
+
+A task can have more than ten links. **Показать все** expands the first
+three. In **Настройки → Привязки проектов**, set **Отображение рабочих
+деревьев** to **Строки** or **Чипы**. **Статус неизвестен** means Orca
+could not verify the tree. Unavailable entries stay in the list.
+
+One worktree can serve several tasks, even across projects. Use the star
+on a task card to make it primary. To remove a link, click the cross and
+choose **Подтвердить отвязку**. If one task remains, it becomes primary.
+If several would remain after removing the primary, choose **Новая
+основная задача** first. Cancelling leaves all links intact. Unlinking
+only changes local data and works even when the tree is gone.
+
+Links belong to the Kaneo server and account. Opening a full project board
+imports available 0.3.0 records before filtering. The originals stay in
+place for rollback. Refresh the board to retry an incomplete import. Choose
+a primary for conflicting links after verifying the tree. Previously evicted
+records cannot be restored. If local storage fills up during an update, the
+last complete revision stays readable and creation is never repeated.
 
 ## Recover an unconfirmed action
 
@@ -298,7 +328,8 @@ the worker, manifest, panel and licenses.
 
 Tests simulate 500 tasks including the archive, large responses, partial
 failures and cancellation. The worker transfers the board and relations
-in chunks up to 768 KiB. Each data set can use up to 16 chunks. Cursors
+in chunks up to 768 KiB. The same limit applies to worktree links and
+primary task choices. Each data set can use up to 16 chunks. Cursors
 expire after 60 seconds. The panel reports an error if a limit is exceeded.
 
 [CI](.github/workflows/check.yml) runs portable Node.js tests on macOS and
